@@ -1,79 +1,205 @@
 #include "Connection.h"
 #include "Codec.h"
-#include "EventLoop/EventLoopEngine.h"
+#include "EventLoop.h"
 #include "GstLog.h"
 #include <cerrno>
+#include <cstring>
+#include <utility>
 
 namespace GST {
 namespace NET {
 
-bool Connection::init(SocketPtr socket, BASE::EventLoopEngine* engine, const ConnectionCallbacks* cbs, Codec* codec) {
-    if (!socket || !socket->is_avai() || !codec) {
+Connection::~Connection() = default;
+
+bool Connection::init(
+    SocketPtr socket,
+    BASE::EventLoop* loop,
+    const ConnectionCallbacks* cbs,
+    Codec* codec
+) {
+    if (!socket || socket->fd() < 0 || !loop || !codec) {
         return false;
     }
     _socket = socket;
     _cbs_ptr = cbs;
-    _owner_engine = engine;
+    _event_loop = loop;
     _codec = codec;
     return true;
 }
 
-bool Connection::send(const std::string& data) {
-    if (!_socket || !_socket->is_avai()) {
+bool Connection::start() {
+    {
+        std::lock_guard<std::mutex> lock(_send_mutex);
+        if (!_socket || !_event_loop || _io_handle || _closed) {
+            return false;
+        }
+    }
+
+    std::weak_ptr<Connection> weak = weak_from_this();
+    auto callback = [weak](const BASE::IoContext& context) {
+        if (auto connection = weak.lock()) {
+            connection->handle_event(context);
+        }
+    };
+
+    BASE::IoHandle handle = _event_loop->watch_io(
+        _socket->native_handle(),
+        BASE::Event_type::READ_EVENT | BASE::Event_type::ERROR_EVENT,
+        callback);
+    if (!handle.valid()) {
+        handle_close();
         return false;
     }
-    
-    // self 把连接续命到任务执行结束;data 按值拷贝进任务,避免异步执行时形参引用悬空
-    auto self = shared_from_this();
-    _owner_engine->run_in_loop([this, self, data]() {
-        // 编解码交给 codec:一条消息 -> 一个含长度头的完整帧
-        Buffer frame = _codec->encode(data);
-        std::string_view view = frame.peek();
 
-        if (_send_buf.readable_bytes() > 0) {
-            _send_buf.write(view.data(), view.size());
-            return;
+    if (!_event_loop->set_io_callback(
+            handle,
+            BASE::Event_type::WRITE_EVENT,
+            std::move(callback))) {
+        _event_loop->remove(handle);
+        handle_close();
+        return false;
+    }
+
+    bool activation_succeeded = true;
+    {
+        std::lock_guard<std::mutex> lock(_send_mutex);
+        if (_closed) {
+            _event_loop->remove(handle);
+            return false;
         }
 
-        int n = _socket->send(view.data(), view.size());
-        if (n < 0) {
-            if (errno != EAGAIN && errno != EWOULDBLOCK) {
-                return;
-            }
-            n = 0;
+        _io_handle = std::make_unique<BASE::IoHandle>(std::move(handle));
+        if (!_pending_send.empty()) {
+            activation_succeeded = _event_loop->update_io(
+                *_io_handle,
+                BASE::Event_type::READ_EVENT |
+                    BASE::Event_type::WRITE_EVENT |
+                    BASE::Event_type::ERROR_EVENT);
         }
+    }
 
-        size_t sent = static_cast<size_t>(n);
-        if (sent < view.size()) {
-            _send_buf.write(view.data() + sent, view.size() - sent);
-            // 注册写关注;回调里用 weak 观察连接,不僭越所有权
-            std::weak_ptr<Connection> weak = weak_from_this();
-            _owner_engine->enable_write(_socket, [weak](int) {
-                if (auto c = weak.lock()) {
-                    c->handle_write();
-                }
-            });
-        }
-    });
+    if (!activation_succeeded) {
+        handle_close();
+        return false;
+    }
 
     return true;
 }
 
+void Connection::handle_event(const BASE::IoContext& context) {
+    {
+        std::lock_guard<std::mutex> lock(_send_mutex);
+        // watch_io() 生效到 start() 保存 IoHandle 之间存在一个很短的窗口。
+        // 该窗口内不处理事件；EPOLLONESHOT 完成后会重新挂载，事件不会丢失。
+        if (_closed || !_io_handle || !_io_handle->valid()) {
+            return;
+        }
+    }
+
+    switch (context.event_type) {
+    case BASE::Event_type::READ_EVENT:
+        handle_read();
+        break;
+    case BASE::Event_type::WRITE_EVENT:
+        handle_write();
+        break;
+    case BASE::Event_type::ERROR_EVENT:
+        handle_close();
+        break;
+    case BASE::Event_type::NONE:
+        break;
+    }
+}
+
+bool Connection::send(const std::string& data) {
+    std::lock_guard<std::mutex> lock(_send_mutex);
+    if (_closed || _peer_eof || !_event_loop) {
+        return false;
+    }
+
+    _pending_send.push_back(data);
+    // Server 的 connect callback 执行期间尚未激活 IO。此时 send() 只接受
+    // 完整消息并排队，start() 会在注册完成后开启 WRITE 关注。
+    if (!_io_handle) {
+        return true;
+    }
+    if (!_io_handle->valid()) {
+        _pending_send.pop_back();
+        return false;
+    }
+
+    if (_event_loop->update_io(
+            *_io_handle,
+            BASE::Event_type::READ_EVENT |
+                BASE::Event_type::WRITE_EVENT |
+                BASE::Event_type::ERROR_EVENT)) {
+        return true;
+    }
+
+    _pending_send.pop_back();
+    return false;
+}
+
+bool Connection::is_closed() {
+    std::lock_guard<std::mutex> lock(_send_mutex);
+    return _closed;
+}
+
 void Connection::handle_write() {
-    if (_send_buf.readable_bytes() == 0) {
-        _owner_engine->disable_write(_socket->fd());
+    {
+        std::lock_guard<std::mutex> lock(_send_mutex);
+        if (_closed) {
+            return;
+        }
+        while (!_pending_send.empty()) {
+            Buffer frame = _codec->encode(_pending_send.front());
+            const std::string_view view = frame.peek();
+            _send_buf.write(view.data(), view.size());
+            _pending_send.pop_front();
+        }
+    }
+
+    const std::string_view view = _send_buf.peek();
+    if (view.empty()) {
+        bool should_close = false;
+        {
+            std::lock_guard<std::mutex> lock(_send_mutex);
+            if (!_pending_send.empty()) {
+                return;
+            }
+            should_close = _close_after_write ||
+                !_event_loop->update_io(
+                    *_io_handle,
+                    BASE::Event_type::READ_EVENT | BASE::Event_type::ERROR_EVENT);
+        }
+        if (should_close) {
+            handle_close();
+        }
         return;
     }
-    auto view = _send_buf.peek();
+
     int n = _socket->send(view.data(), view.size());
     if (n > 0) {
         _send_buf.consume(static_cast<size_t>(n));
+    } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+        handle_close();
+        return;
     }
+
     if (_send_buf.readable_bytes() == 0) {
-        _owner_engine->disable_write(_socket->fd());
-        // drain 干净了:若对端已 EOF 在等我发完,现在才真正关。
-        if (_close_after_write) {
-            handle_close();   // 必为最后一句;close 后 this 可能即死,靠 engine lambda 里 weak.lock() 的 c 续命护住
+        bool should_close = false;
+        {
+            std::lock_guard<std::mutex> lock(_send_mutex);
+            if (!_pending_send.empty()) {
+                return;
+            }
+            should_close = _close_after_write ||
+                !_event_loop->update_io(
+                    *_io_handle,
+                    BASE::Event_type::READ_EVENT | BASE::Event_type::ERROR_EVENT);
+        }
+        if (should_close) {
+            handle_close();
         }
     }
 }
@@ -94,22 +220,33 @@ void Connection::handle_read() {
 
     if (n == 0) {
         // 对端关了写方向(EOF),但它可能还在等我把没发完的发完
-        if (_send_buf.readable_bytes() == 0) {
+        bool has_pending_send = false;
+        {
+            std::lock_guard<std::mutex> lock(_send_mutex);
+            _peer_eof = true;
+            has_pending_send = !_pending_send.empty();
+        }
+        if (_send_buf.readable_bytes() == 0 && !has_pending_send) {
             handle_close();   // 没有待发数据,直接关
             return;           // close 后立刻收,别再碰成员
         }
         // 还有没发完的:摘掉读关注(否则 LT 下 recv 会一直返 0、CPU 空转),记下"发完就关",
         // 剩下交给已在转的 handle_write —— drain 到 0 时它来收尾
         _close_after_write = true;
-        _owner_engine->disable_read(_socket->fd());
+        if (!_event_loop->update_io(
+                *_io_handle,
+                BASE::Event_type::WRITE_EVENT | BASE::Event_type::ERROR_EVENT)) {
+            handle_close();
+        }
         return;
     }
 
     _recv_buf.write(data);
-    if (!_cbs_ptr || !_cbs_ptr->message_cb) {
-        return;
-    }
     while (true) {
+        MessageCb message_cb = _cbs_ptr ? _cbs_ptr->message_snapshot() : MessageCb{};
+        if (!message_cb) {
+            return;
+        }
         auto [status, msg] = _codec->decode(_recv_buf);
         if (status == DecodeStatus::NEED_MORE) {
             break;
@@ -119,21 +256,38 @@ void Connection::handle_read() {
             handle_close();
             return;   // handle_close 后 this 可能即死,本路径到此为止
         }
-        _cbs_ptr->message_cb(shared_from_this(), std::move(msg));
+        message_cb(shared_from_this(), std::move(msg));
+        {
+            std::lock_guard<std::mutex> lock(_send_mutex);
+            if (_closed) {
+                return;
+            }
+        }
     }
 }
 
 void Connection::handle_close() {
-    // 先库清理,后用户回调,符合"_sys_close_cb 先于 close_cb"那条约束。
-    // 库清理内部:先摘 epoll + 清 fd 账本(此刻 fd 还开着,c 续命护住),再从 Server::_connections 移除。
-    if (_owner_engine) {
-        _owner_engine->remove_fd(_socket->fd());
+    {
+        std::lock_guard<std::mutex> lock(_send_mutex);
+        if (_closed) {
+            return;
+        }
+        _closed = true;
+        _pending_send.clear();
+        if (_event_loop && _io_handle && _io_handle->valid()) {
+            _event_loop->remove(*_io_handle);
+        }
+        if (_socket) {
+            _socket->close();
+        }
     }
+
     if (_sys_close_cb) {
         _sys_close_cb(shared_from_this());
     }
-    if (_cbs_ptr && _cbs_ptr->close_cb) {
-        _cbs_ptr->close_cb(shared_from_this());
+    CloseCb close_cb = _cbs_ptr ? _cbs_ptr->close_snapshot() : CloseCb{};
+    if (close_cb) {
+        close_cb(shared_from_this());
     }
 }
 

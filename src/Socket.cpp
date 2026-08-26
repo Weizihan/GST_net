@@ -1,5 +1,6 @@
 #include "Socket.h"
 #include "GstLog.h"
+#include "NativeHandle.h"
 
 #include <fcntl.h>
 #include <sys/types.h>
@@ -10,114 +11,157 @@
 #include <cstring>
 namespace GST {
 namespace NET {
+namespace {
 
-Socket::Socket(int i):_sock_fd(i){
+bool set_nonblocking(int fd) {
+    const int flags = ::fcntl(fd, F_GETFL, 0);
+    return flags >= 0 && ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
 }
 
-Socket::~Socket()
-{
-    if (_sock_fd >= 0){
-        ::close(_sock_fd);
-    }
 }
+
+Socket::Socket(int i)
+    : _native_handle(std::make_unique<BASE::NativeHandle>(i)) {
+}
+
+Socket::~Socket() = default;
 
 bool Socket::init(SockOption opt) {
-    int socket_type = (opt.type == NetType::TCP) ? SOCK_STREAM : SOCK_DGRAM;
-    _sock_fd = ::socket(AF_INET, socket_type, 0);
-    if (_sock_fd < 0) {
+    if (opt.type != NetType::TCP) {
+        WARN("UDP listener is not implemented yet");
+        return false;
+    }
+
+    _native_handle->reset(::socket(AF_INET, SOCK_STREAM, 0));
+    if (!_native_handle->valid()) {
         return false;
     }
 
     int enable = 1;
-    ::setsockopt(_sock_fd, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable));
-    if (opt.is_block == false) {
-        ::fcntl(_sock_fd, F_SETFL, O_NONBLOCK); 
+    if (::setsockopt(fd(), SOL_SOCKET, SO_REUSEADDR,
+                     &enable, sizeof(enable)) != 0) {
+        WARN("setsockopt SO_REUSEADDR failed: %s", std::strerror(errno));
+        _native_handle->reset();
+        return false;
+    }
+    if (!opt.is_unique_port &&
+        ::setsockopt(fd(), SOL_SOCKET, SO_REUSEPORT,
+                     &enable, sizeof(enable)) != 0) {
+        WARN("setsockopt SO_REUSEPORT failed: %s", std::strerror(errno));
+        _native_handle->reset();
+        return false;
+    }
+    if (!opt.is_block && !set_nonblocking(fd())) {
+        WARN("set listener nonblocking failed: %s", std::strerror(errno));
+        _native_handle->reset();
+        return false;
     }
 
-    sockaddr_in addr = { 0 };
+    sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = INADDR_ANY;
     addr.sin_port = htons(opt.port);
 
-    int ret = ::bind(_sock_fd, (sockaddr*)&addr, sizeof(addr));
+    int ret = ::bind(fd(), (sockaddr*)&addr, sizeof(addr));
     if (ret < 0) {
         WARN("bind failed: %s", std::strerror(errno));
+        _native_handle->reset();
         return false;
     }
 
-    ret = ::listen(_sock_fd, BACK_LOG);
+    ret = ::listen(fd(), BACK_LOG);
     if (ret < 0) {
+        WARN("listen failed: %s", std::strerror(errno));
+        _native_handle->reset();
         return false;
     }
 
-    return _sock_fd >= 0;
+    return _native_handle->valid();
 }
 
 int Socket::fd() const {
-    return _sock_fd;
+    std::lock_guard<std::mutex> lock(_io_mutex);
+    return _native_handle->native_fd();
+}
+
+const BASE::NativeHandle& Socket::native_handle() const noexcept {
+    return *_native_handle;
 }
 
 bool Socket::connect(const std::string& ip, int port) {
     // 必须阻塞态建 socket:非阻塞 fd 调 connect 会立刻返 EINPROGRESS,就被迫走异步那套了
-    _sock_fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (_sock_fd < 0) {
+    _native_handle->reset(::socket(AF_INET, SOCK_STREAM, 0));
+    if (!_native_handle->valid()) {
         return false;
     }
 
-    sockaddr_in addr = { 0 };
+    sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
     if (::inet_pton(AF_INET, ip.c_str(), &addr.sin_addr) != 1) {
-        ::close(_sock_fd);
-        _sock_fd = -1;
+        _native_handle->reset();
         return false;
     }
 
     // 对端不可达时会阻塞到内核 SYN 重试耗尽(默认约两分钟),超时控制等定时器就位再做
-    if (::connect(_sock_fd, (sockaddr*)&addr, sizeof(addr)) < 0) {
+    if (::connect(fd(), (sockaddr*)&addr, sizeof(addr)) < 0) {
         WARN("connect %s:%d failed: %s", ip.c_str(), port, std::strerror(errno));
-        ::close(_sock_fd);
-        _sock_fd = -1;
+        _native_handle->reset();
         return false;
     }
 
-    // 握手完成后才转非阻塞:engine 里跑的 fd 必须 O_NONBLOCK
-    ::fcntl(_sock_fd, F_SETFL, O_NONBLOCK);
+    // 握手完成后才转非阻塞:EventLoop 监听的 fd 必须 O_NONBLOCK
+    if (!set_nonblocking(fd())) {
+        WARN("set connected socket nonblocking failed: %s", std::strerror(errno));
+        _native_handle->reset();
+        return false;
+    }
     return true;
 }
 
 SocketPtr Socket::new_client() {
-    if (!is_avai()) {
+    if (fd() < 0) {
         return nullptr;
     }
 
-    struct sockaddr_in client_addr = {0};
+    sockaddr_in client_addr{};
     socklen_t client_len = sizeof(client_addr);
-    int client_fd = ::accept(_sock_fd, (sockaddr*)&client_addr, &client_len);
+    int client_fd = ::accept(fd(), (sockaddr*)&client_addr, &client_len);
     if (client_fd < 0) {
         return nullptr;
     }
 
-    ::fcntl(client_fd, F_SETFL, O_NONBLOCK);
+    if (!set_nonblocking(client_fd)) {
+        WARN("set accepted socket nonblocking failed: %s", std::strerror(errno));
+        ::close(client_fd);
+        return nullptr;
+    }
 
     auto client_socket = std::make_shared<Socket>(client_fd);
     return client_socket;
 }
 
 int Socket::send(const char* data, size_t len) {
+    std::lock_guard<std::mutex> lock(_io_mutex);
     // MSG_NOSIGNAL:对端已断时让 send 返回 -1/EPIPE,而不是发 SIGPIPE 杀整个进程
-    return ::send(_sock_fd, data, len, MSG_NOSIGNAL);
+    return ::send(_native_handle->native_fd(), data, len, MSG_NOSIGNAL);
 }
 
 int Socket::recv(std::string& msg) {
+    std::lock_guard<std::mutex> lock(_io_mutex);
     char buffer[10240];
-    int ret = ::recv(_sock_fd, buffer, sizeof(buffer), 0);
+    int ret = ::recv(_native_handle->native_fd(), buffer, sizeof(buffer), 0);
     if (ret > 0) {
         msg.assign(buffer, static_cast<size_t>(ret));
     } else {
         msg.clear();
     }
     return ret;
+}
+
+void Socket::close() {
+    std::lock_guard<std::mutex> lock(_io_mutex);
+    _native_handle->reset();
 }
 
 
