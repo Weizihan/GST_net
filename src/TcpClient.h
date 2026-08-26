@@ -6,7 +6,10 @@
 
 #include "Codec.h"
 #include "Connection.h"
-#include "EventLoop/EventLoopThread.h"
+
+namespace GST {
+namespace BASE { class EventLoop; }
+}
 
 namespace GST {
 namespace NET {
@@ -30,30 +33,29 @@ public:
     // 主动断开,不触发 close_callback(用户自己调的自己知道)
     void close();
 
-    // 回调都在库内 IO 线程上执行,别干重活;请在 connect 前设置
+    // 回调在 EventLoop callback worker 上执行；耗时业务应自行转交执行器。
     void set_message_callback(MessageCb cb) {
-        _cbs.message_cb = std::move(cb);
+        _cbs.set_message(std::move(cb));
     }
 
     // 只在被动断线(对端关闭/出错)时触发
     void set_close_callback(CloseCb cb) {
+        std::lock_guard<std::mutex> lock(_callback_mutex);
         _close_cb = std::move(cb);
     }
 
 private:
     std::unique_ptr<Codec> _codec;
+    std::mutex             _callback_mutex;
     CloseCb                _close_cb;
     ConnectionCallbacks    _cbs;
-    bool                   _active_close   = false;   // 只在 IO 线程读写
-    bool                   _engine_started = false;   // 由 _conn_mutex 保护
+    bool                   _active_close = false;
+    bool                   _loop_started = false;
 
+    std::mutex             _connect_mutex;
     std::mutex             _conn_mutex;
     ConnectionPtr          _conn;
-
-    // engine 和它的线程声明在最后 => 最先析构(stop + join),
-    // 保证 IO 线程死透之前上面这些成员都还活着
-    BASE::EnginePtr        _engine;
-    std::unique_ptr<BASE::EventLoopThread> _loop_thread;
+    std::unique_ptr<BASE::EventLoop> _loop;
 };
 
 } // namespace NET
