@@ -2,6 +2,7 @@
 
 #include "Codec.h"
 #include "EventLoop.h"
+#include "EventLoopRuntime.h"
 #include "GstLog.h"
 
 #include <utility>
@@ -10,8 +11,7 @@ namespace GST {
 namespace NET {
 
 TcpClient::TcpClient(std::unique_ptr<Codec> codec)
-    : _codec(std::move(codec)),
-      _loop(std::make_unique<BASE::EventLoop>()) {
+    : _codec(std::move(codec)) {
     _cbs.set_close([this](ConnectionPtr conn) {
         bool active_close = false;
         {
@@ -31,7 +31,7 @@ TcpClient::TcpClient(std::unique_ptr<Codec> codec)
 
 TcpClient::~TcpClient() {
     close();
-    _loop->stop(BASE::ShutdownMode::Soft);
+    _runtime.reset();
 }
 
 void TcpClient::set_message_callback(MessageCb cb) {
@@ -61,18 +61,19 @@ bool TcpClient::connect(const std::string& ip, int port) {
         return false;
     }
 
-    if (!_loop_started) {
+    if (!_runtime || !_runtime->start()) {
         BASE::EventLoopConfig loop_config;
         loop_config.engine_num = 1;
         loop_config.callback_thread_num = 1;
-        if (!_loop->init(loop_config) || !_loop->run()) {
+        std::shared_ptr<detail::EventLoopRuntime> runtime = detail::EventLoopRuntime::acquire(loop_config);
+        if (!runtime || !runtime->start()) {
             return false;
         }
-        _loop_started = true;
+        _runtime = std::move(runtime);
     }
 
     auto conn = std::make_shared<Connection>();
-    if (!conn->init(socket, _loop.get(), &_cbs, _codec.get())) {
+    if (!conn->init(socket, &_runtime->loop(), &_cbs, _codec.get())) {
         return false;
     }
     conn->set_sys_close_callback([this](ConnectionPtr closed) {

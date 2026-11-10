@@ -1,7 +1,9 @@
 #include "Server.h"
 
 #include "EventLoop.h"
+#include "EventLoopRuntime.h"
 #include "GstLog.h"
+#include "IoRegistration.h"
 #include "LengthHeaderCodec.h"
 
 #include <utility>
@@ -11,12 +13,29 @@ namespace GST {
 namespace NET {
 
 Server::Server()
-    : _loop(std::make_unique<BASE::EventLoop>()),
+    : Server(ServerConfig{}) {
+}
+
+Server::Server(ServerConfig config)
+    : _config(std::move(config)),
       _codec(std::make_unique<LengthHeaderCodec>()) {
 }
 
 Server::~Server() {
     stop();
+    {
+        std::unique_lock<std::mutex> lock(_state_mutex);
+        _state_cv.wait(lock, [this]() {
+            return !_running;
+        });
+    }
+    if (_listen_registration && _listen_registration->valid()) {
+        _listen_registration->cancel();
+    }
+    close_connections();
+    _listen_registration.reset();
+    _sock_ptr.reset();
+    _runtime.reset();
 }
 
 void Server::set_connect_callback(ConnectCb cb) {
@@ -32,25 +51,46 @@ void Server::set_close_callback(CloseCb cb) {
     _shared_cbs.set_close(std::move(cb));
 }
 
-bool Server::init(SockOption opt) {
-    if (opt.thread_num <= 0) {
+bool Server::init() {
+    std::lock_guard<std::mutex> lock(_state_mutex);
+    return init_locked();
+}
+
+bool Server::init(const ServerConfig& config) {
+    std::lock_guard<std::mutex> lock(_state_mutex);
+    if (_initialized) {
         return false;
     }
+    _config = config;
+    return init_locked();
+}
 
-    _sock_ptr = std::make_shared<Socket>();
-    if (!_sock_ptr->init(opt)) {
+bool Server::init_locked() {
+    if (_initialized) {
         return false;
     }
 
     BASE::EventLoopConfig loop_config;
-    loop_config.engine_num = 1;
-    loop_config.callback_thread_num = static_cast<std::size_t>(opt.thread_num);
-    if (!_loop->init(loop_config)) {
+    loop_config.engine_num = _config.engine_num;
+    loop_config.callback_thread_num = _config.callback_thread_num;
+    std::shared_ptr<detail::EventLoopRuntime> runtime = detail::EventLoopRuntime::acquire(loop_config, true);
+    if (!runtime) {
         return false;
     }
 
-    BASE::IoHandle listen_handle = _loop->watch_io(
-        _sock_ptr->native_handle(),
+    SockOption socket_option;
+    socket_option.type = _config.type;
+    socket_option.port = _config.port;
+    socket_option.is_unique_port = _config.is_unique_port;
+    socket_option.is_block = _config.is_block;
+
+    auto socket = std::make_shared<Socket>();
+    if (!socket->init(socket_option)) {
+        return false;
+    }
+
+    BASE::IoRegistration listen_registration = runtime->loop().watch_io(
+        socket->native_handle(),
         BASE::Event_type::READ_EVENT | BASE::Event_type::ERROR_EVENT,
         [this](const BASE::IoContext& context) {
             if (context.event_type == BASE::Event_type::READ_EVENT) {
@@ -59,39 +99,48 @@ bool Server::init(SockOption opt) {
                 WARN("listen socket error fd=%d", _sock_ptr->fd());
             }
         });
-    if (!listen_handle.valid()) {
+    if (!listen_registration.valid()) {
         return false;
     }
-    _listen_handle = std::make_unique<BASE::IoHandle>(std::move(listen_handle));
+
+    _runtime = std::move(runtime);
+    _sock_ptr = std::move(socket);
+    _listen_registration = std::make_unique<BASE::IoRegistration>(std::move(listen_registration));
+    _initialized = true;
     return true;
+}
+
+int Server::port() const {
+    return _sock_ptr ? _sock_ptr->local_port() : -1;
 }
 
 bool Server::run() {
     {
-        std::lock_guard<std::mutex> lock(_run_mutex);
-        if (_running) {
-            return true;
+        std::lock_guard<std::mutex> lock(_state_mutex);
+        if (!_initialized || _running) {
+            return false;
         }
         _running = true;
     }
 
-    if (!_loop->run()) {
-        std::lock_guard<std::mutex> lock(_run_mutex);
-        _running = false;
-        _run_cv.notify_all();
-        return false;
+    const bool started = _runtime->start();
+    const bool completed = started && _runtime->wait();
+
+    // EventLoop 收尾完成后不再有网络回调，可以安全关闭剩余连接。
+    close_connections();
+    if (_sock_ptr) {
+        _sock_ptr->close();
     }
 
-    std::unique_lock<std::mutex> lock(_run_mutex);
-    _run_cv.wait(lock, [this] {
-        return !_running;
-    });
-    lock.unlock();
+    {
+        std::lock_guard<std::mutex> lock(_state_mutex);
+        _running = false;
+    }
+    _state_cv.notify_all();
+    return started && completed;
+}
 
-    // 先停止并等待现有 IO callback 全部结束，避免 Server 主动关闭产生的
-    // close callback 与同一 Connection 的 message callback 并发执行。
-    _loop->stop(BASE::ShutdownMode::Soft);
-
+void Server::close_connections() {
     std::vector<ConnectionPtr> connections;
     {
         std::lock_guard<std::mutex> connection_lock(_conn_mutex);
@@ -102,8 +151,6 @@ bool Server::run() {
         }
     }
 
-    // EventLoop、Codec 和 callback 表此时仍属于 Server，可以安全完成
-    // Connection 失效和用户关闭通知。handle_close() 通过 _closed 保证幂等。
     for (const ConnectionPtr& connection : connections) {
         if (connection) {
             connection->handle_close();
@@ -114,7 +161,6 @@ bool Server::run() {
         std::lock_guard<std::mutex> connection_lock(_conn_mutex);
         _connections.clear();
     }
-    return true;
 }
 
 void Server::on_new_connection() {
@@ -124,7 +170,7 @@ void Server::on_new_connection() {
     }
 
     auto conn = std::make_shared<Connection>();
-    if (!conn->init(client, _loop.get(), &_shared_cbs, _codec.get())) {
+    if (!conn->init(client, &_runtime->loop(), &_shared_cbs, _codec.get())) {
         return;
     }
 
@@ -178,14 +224,17 @@ void Server::on_new_connection() {
 }
 
 void Server::stop() {
+    std::shared_ptr<detail::EventLoopRuntime> runtime;
     {
-        std::lock_guard<std::mutex> lock(_run_mutex);
+        std::lock_guard<std::mutex> lock(_state_mutex);
         if (!_running) {
             return;
         }
-        _running = false;
+        runtime = _runtime;
     }
-    _run_cv.notify_all();
+    if (runtime) {
+        runtime->stop(BASE::ShutdownMode::Soft);
+    }
 }
 
 } // namespace NET

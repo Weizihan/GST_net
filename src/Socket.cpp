@@ -89,6 +89,19 @@ int Socket::fd() const {
     return _native_handle->native_fd();
 }
 
+int Socket::local_port() const {
+    std::lock_guard<std::mutex> lock(_io_mutex);
+    sockaddr_in address{};
+    socklen_t length = sizeof(address);
+    if (::getsockname(
+            _native_handle->native_fd(),
+            reinterpret_cast<sockaddr*>(&address),
+            &length) != 0) {
+        return -1;
+    }
+    return static_cast<int>(ntohs(address.sin_port));
+}
+
 const BASE::NativeHandle& Socket::native_handle() const noexcept {
     return *_native_handle;
 }

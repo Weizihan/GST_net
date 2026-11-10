@@ -3,6 +3,7 @@
 #include "Codec.h"
 #include "EventLoop.h"
 #include "GstLog.h"
+#include "IoRegistration.h"
 
 #include <cerrno>
 #include <cstring>
@@ -48,7 +49,7 @@ bool Connection::init(SocketPtr socket, BASE::EventLoop* loop, const ConnectionC
 bool Connection::start() {
     {
         std::lock_guard<std::mutex> lock(_send_mutex);
-        if (!_socket || !_event_loop || _io_handle || _closed) {
+        if (!_socket || !_event_loop || _io_registration || _closed) {
             return false;
         }
     }
@@ -60,20 +61,20 @@ bool Connection::start() {
         }
     };
 
-    BASE::IoHandle handle = _event_loop->watch_io(
+    BASE::IoRegistration registration = _event_loop->watch_io(
         _socket->native_handle(),
         BASE::Event_type::READ_EVENT | BASE::Event_type::ERROR_EVENT,
         callback);
-    if (!handle.valid()) {
+    if (!registration.valid()) {
         handle_close();
         return false;
     }
 
     if (!_event_loop->set_io_callback(
-            handle,
+            registration,
             BASE::Event_type::WRITE_EVENT,
             std::move(callback))) {
-        _event_loop->remove(handle);
+        _event_loop->remove(registration);
         handle_close();
         return false;
     }
@@ -82,14 +83,14 @@ bool Connection::start() {
     {
         std::lock_guard<std::mutex> lock(_send_mutex);
         if (_closed) {
-            _event_loop->remove(handle);
+            _event_loop->remove(registration);
             return false;
         }
 
-        _io_handle = std::make_unique<BASE::IoHandle>(std::move(handle));
+        _io_registration = std::make_unique<BASE::IoRegistration>(std::move(registration));
         if (!_pending_send.empty()) {
             activation_succeeded = _event_loop->update_io(
-                *_io_handle,
+                *_io_registration,
                 BASE::Event_type::READ_EVENT |
                     BASE::Event_type::WRITE_EVENT |
                     BASE::Event_type::ERROR_EVENT);
@@ -107,9 +108,9 @@ bool Connection::start() {
 void Connection::handle_event(const BASE::IoContext& context) {
     {
         std::lock_guard<std::mutex> lock(_send_mutex);
-        // watch_io() 生效到 start() 保存 IoHandle 之间存在一个很短的窗口。
+        // watch_io() 生效到 start() 保存注册凭证之间存在一个很短的窗口。
         // 该窗口内不处理事件；EPOLLONESHOT 完成后会重新挂载，事件不会丢失。
-        if (_closed || !_io_handle || !_io_handle->valid()) {
+        if (_closed || !_io_registration || !_io_registration->valid()) {
             return;
         }
     }
@@ -138,16 +139,16 @@ bool Connection::send(const std::string& data) {
     _pending_send.push_back(data);
     // Server 的 connect callback 执行期间尚未激活 IO。此时 send() 只接受
     // 完整消息并排队，start() 会在注册完成后开启 WRITE 关注。
-    if (!_io_handle) {
+    if (!_io_registration) {
         return true;
     }
-    if (!_io_handle->valid()) {
+    if (!_io_registration->valid()) {
         _pending_send.pop_back();
         return false;
     }
 
     if (_event_loop->update_io(
-            *_io_handle,
+            *_io_registration,
             BASE::Event_type::READ_EVENT |
                 BASE::Event_type::WRITE_EVENT |
                 BASE::Event_type::ERROR_EVENT)) {
@@ -195,7 +196,7 @@ void Connection::handle_write() {
             }
             should_close = _close_after_write ||
                 !_event_loop->update_io(
-                    *_io_handle,
+                    *_io_registration,
                     BASE::Event_type::READ_EVENT | BASE::Event_type::ERROR_EVENT);
         }
         if (should_close) {
@@ -221,7 +222,7 @@ void Connection::handle_write() {
             }
             should_close = _close_after_write ||
                 !_event_loop->update_io(
-                    *_io_handle,
+                    *_io_registration,
                     BASE::Event_type::READ_EVENT | BASE::Event_type::ERROR_EVENT);
         }
         if (should_close) {
@@ -260,7 +261,7 @@ void Connection::handle_read() {
         // 剩下交给已在转的 handle_write —— drain 到 0 时它来收尾
         _close_after_write = true;
         if (!_event_loop->update_io(
-                *_io_handle,
+                *_io_registration,
                 BASE::Event_type::WRITE_EVENT | BASE::Event_type::ERROR_EVENT)) {
             handle_close();
         }
@@ -300,8 +301,8 @@ void Connection::handle_close() {
         }
         _closed = true;
         _pending_send.clear();
-        if (_event_loop && _io_handle && _io_handle->valid()) {
-            _event_loop->remove(*_io_handle);
+        if (_event_loop && _io_registration && _io_registration->valid()) {
+            _event_loop->remove(*_io_registration);
         }
         if (_socket) {
             _socket->close();

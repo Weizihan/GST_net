@@ -1,13 +1,13 @@
 # GST_net
 
-基于独立 `GST_EventLoop` 的 C++17 Linux TCP 网络库，采用 Reactor 模式并提供消息分帧。
+基于 `GST_EventLoop` 的 C++17 Linux TCP 网络库，采用 Reactor 模式并提供消息分帧。`Server` 在内部管理 EventLoop，应用只需要配置和管理 Net 对象。
 
 ---
 
 ## 特性
 
-- **独立 EventLoop 依赖**：GST_net 只负责 Socket、Connection、Buffer 和协议，epoll、eventfd、IO 注册与 callback 调度由 `GST_EventLoop` 提供。
-- **明确的执行模型**：Engine owner 线程只管理 epoll 和注册状态；`thread_num` 个 EventLoop callback worker 执行网络 callback，同一 Connection 串行、不同 Connection 可并行。
+- **内部托管 EventLoop**：GST_net 负责 Socket、Connection、Buffer 和协议，epoll、eventfd、IO 注册与回调调度由内部 EventLoop 完成，应用不需要额外管理 Loop。
+- **明确的执行模型**：Engine owner 线程只管理 epoll 和注册状态；`callback_thread_num` 个 EventLoop 回调线程执行网络回调，同一 Connection 串行、不同 Connection 可并行。
 - **消息流而非裸字节流**：`send(message)` 即可，库自动加 4 字节大端长度头、自动拆包，用户不碰粘包/半包。
 - **跨线程 send 提交**：`Connection::send()` 把完整消息放入连接自己的 pending 队列；实际编码、Socket 写入和发送 Buffer 只在该 Connection 的串行 EventLoop callback 中执行。
 - **callback 可热替换**：setter 与 callback 调度可以并发；已经取得快照的旧 callback 会执行完成，替换完成后的下一次调用使用新 callback。
@@ -41,8 +41,7 @@ GST_net/
     ├── Socket.h/.cpp           # socket 系统调用封装，NativeHandle 唯一拥有 fd
     ├── Buffer.h/.cpp           # 收发缓冲（vector + 双指针 + compaction）
 tests/
-    ├── test_tcpclient.cpp      # Server/TcpClient、并发 send、重连和 stop
-    └── test_new_eventloop_integration.cpp # NativeHandle + Socket 接入测试
+    └── test_tcpclient.cpp      # Server 配置、生命周期和 TcpClient 集成测试
 ```
 
 ## 架构
@@ -56,7 +55,8 @@ tests/
         └───────────────────┬──────────────────────┘
                             │ callback task
         ┌───────────────────▼──────────────────────┐
-        │ EventLoop callback ThreadPool（thread_num）│
+        │ EventLoop callback ThreadPool              │
+        │ 线程数由 callback_thread_num 配置            │
         │ accept / read / write / 用户 callback      │
         │ 同一 Handle 串行，不同 Handle 可并行         │
         └──────────────────────────────────────────┘
@@ -102,7 +102,12 @@ target_link_libraries(my_app PRIVATE GST::Net)
 #include "src/Server.h"
 
 int main() {
-    GST::NET::Server server;
+    GST::NET::ServerConfig config;
+    config.port = 8002;
+    config.engine_num = 1;
+    config.callback_thread_num = 4;
+
+    GST::NET::Server server(config);
     if (!server.init()) {
         return -1;
     }
@@ -122,6 +127,22 @@ int main() {
     return 0;
 }
 ```
+
+也可以先默认构造，再在初始化时传入完整配置：
+
+```cpp
+GST::NET::Server server;
+GST::NET::ServerConfig config;
+config.port = 9000;
+
+if (!server.init(config)) {
+    return -1;
+}
+```
+
+构造函数只保存配置，不创建 Socket、线程或 EventLoop，因此失败统一由 `init()` 返回。若构造时保存了 `config1`，随后调用 `init(config2)`，以 `config2` 为准。第一次初始化成功后再次调用 `init()` 会返回 `false`；运行期热加载暂未实现。
+
+同一进程中的 Server 和 TcpClient 共享一个内部 EventLoopRuntime，因此不会重复创建 Loop。首个成功初始化的 Server 决定 `engine_num` 和 `callback_thread_num`；后续 Server 若给出不同的 Loop 配置会初始化失败，避免静默覆盖。建议由最外层应用先初始化主 Server，再创建 TcpClient。
 
 ## 测试
 

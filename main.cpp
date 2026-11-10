@@ -4,7 +4,11 @@
 #include <string>
 
 int main() {
-    GST::NET::Server server;
+    GST::NET::ServerConfig config;
+    config.port = 8002;
+    config.callback_thread_num = 4;
+
+    GST::NET::Server server(config);
 
     if (!server.init()) {
         std::cerr << "server init failed\n";

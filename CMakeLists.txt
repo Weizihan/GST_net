@@ -73,6 +73,7 @@ add_library(GST_net STATIC
     src/Buffer.cpp
     src/Codec.cpp
     src/Connection.cpp
+    src/EventLoopRuntime.cpp
     src/LengthHeaderCodec.cpp
     src/Server.cpp
     src/Socket.cpp

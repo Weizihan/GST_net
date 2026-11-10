@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <condition_variable>
 #include <functional>
 #include <memory>
@@ -11,10 +12,22 @@
 
 namespace GST {
 namespace BASE {
-class EventLoop;
-class IoHandle;
+class IoRegistration;
 }
 namespace NET {
+
+namespace detail {
+class EventLoopRuntime;
+}
+
+struct ServerConfig {
+    NetType type = TCP;
+    int port = 8002;
+    std::size_t engine_num = 1;
+    std::size_t callback_thread_num = 4;
+    bool is_unique_port = true;
+    bool is_block = false;
+};
 
 class Server {
 public:
@@ -23,9 +36,12 @@ public:
     using CloseCb = Connection::CloseCb;
 
     Server();
+    explicit Server(ServerConfig config);
     ~Server();
 
-    bool init(SockOption opt = {});
+    bool init();
+    bool init(const ServerConfig& config);
+    int port() const;
     bool run();
     void stop();
 
@@ -34,19 +50,23 @@ public:
     void set_close_callback(CloseCb cb);
 
 private:
+    bool init_locked();
+    void close_connections();
     void on_new_connection();
 
+    ServerConfig _config;
     SocketPtr _sock_ptr;
-    std::unique_ptr<BASE::EventLoop> _loop;
-    std::unique_ptr<BASE::IoHandle> _listen_handle;
+    std::shared_ptr<detail::EventLoopRuntime> _runtime;
+    std::unique_ptr<BASE::IoRegistration> _listen_registration;
     std::mutex _callback_mutex;
     ConnectCb _connect_cb;
     ConnectionCallbacks _shared_cbs;
     std::unique_ptr<Codec> _codec; // 所有连接共享一份无状态 Codec，后续可以替换为自定义协议。
     std::mutex _conn_mutex;
     std::unordered_map<int, ConnectionPtr> _connections;
-    std::mutex _run_mutex;
-    std::condition_variable _run_cv;
+    std::mutex _state_mutex;
+    std::condition_variable _state_cv;
+    bool _initialized = false;
     bool _running = false;
 };
 

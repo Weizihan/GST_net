@@ -21,7 +21,6 @@ enum NetType {
 struct SockOption {
     NetType type = TCP;
     int port = 8002;
-    int thread_num = 4;
     // true: 独占监听端口；false: 使用 Linux SO_REUSEPORT 允许多个监听者共享。
     bool is_unique_port = true;
     bool is_block = false;
@@ -33,6 +32,7 @@ public:
     ~Socket();
 
     int fd() const;
+    int local_port() const;
     const BASE::NativeHandle& native_handle() const noexcept;
     bool init(SockOption opt);
     // 客户端建连:阻塞握手,成功后转 O_NONBLOCK 再交给 EventLoop

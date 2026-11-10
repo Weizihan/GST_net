@@ -7,12 +7,12 @@
 #include "Connection.h"
 
 namespace GST {
-namespace BASE {
-class EventLoop;
-}
 namespace NET {
 
 class Codec;
+namespace detail {
+class EventLoopRuntime;
+}
 
 class TcpClient {
 public:
@@ -45,12 +45,11 @@ private:
     CloseCb _close_cb;
     ConnectionCallbacks _cbs;
     bool _active_close = false;
-    bool _loop_started = false;
 
     std::mutex _connect_mutex;
     std::mutex _conn_mutex;
     ConnectionPtr _conn;
-    std::unique_ptr<BASE::EventLoop> _loop;
+    std::shared_ptr<detail::EventLoopRuntime> _runtime;
 };
 
 } // namespace NET

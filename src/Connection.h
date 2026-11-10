@@ -12,7 +12,7 @@
 namespace GST {
 namespace BASE {
 class EventLoop;
-class IoHandle;
+class IoRegistration;
 struct IoContext;
 }
 namespace NET {
@@ -65,7 +65,7 @@ private:
     void set_sys_close_callback(CloseCb cb);
 
     BASE::EventLoop* _event_loop = nullptr;
-    std::unique_ptr<BASE::IoHandle> _io_handle;
+    std::unique_ptr<BASE::IoRegistration> _io_registration;
     SocketPtr _socket;
     Buffer _recv_buf;
     Buffer _send_buf;
