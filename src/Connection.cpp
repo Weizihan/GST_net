@@ -1,7 +1,9 @@
 #include "Connection.h"
+
 #include "Codec.h"
 #include "EventLoop.h"
 #include "GstLog.h"
+
 #include <cerrno>
 #include <cstring>
 #include <utility>
@@ -9,14 +11,30 @@
 namespace GST {
 namespace NET {
 
+void ConnectionCallbacks::set_message(MessageCb cb) {
+    std::lock_guard<std::mutex> lock(_mutex);
+    _message_cb = std::move(cb);
+}
+
+void ConnectionCallbacks::set_close(CloseCb cb) {
+    std::lock_guard<std::mutex> lock(_mutex);
+    _close_cb = std::move(cb);
+}
+
+ConnectionCallbacks::MessageCb ConnectionCallbacks::message_snapshot() const {
+    std::lock_guard<std::mutex> lock(_mutex);
+    return _message_cb;
+}
+
+ConnectionCallbacks::CloseCb ConnectionCallbacks::close_snapshot() const {
+    std::lock_guard<std::mutex> lock(_mutex);
+    return _close_cb;
+}
+
+Connection::Connection() = default;
 Connection::~Connection() = default;
 
-bool Connection::init(
-    SocketPtr socket,
-    BASE::EventLoop* loop,
-    const ConnectionCallbacks* cbs,
-    Codec* codec
-) {
+bool Connection::init(SocketPtr socket, BASE::EventLoop* loop, const ConnectionCallbacks* cbs, Codec* codec) {
     if (!socket || socket->fd() < 0 || !loop || !codec) {
         return false;
     }
@@ -145,6 +163,14 @@ bool Connection::is_closed() {
     return _closed;
 }
 
+int Connection::fd() const {
+    return _socket ? _socket->fd() : -1;
+}
+
+void Connection::set_sys_close_callback(CloseCb cb) {
+    _sys_close_cb = std::move(cb);
+}
+
 void Connection::handle_write() {
     {
         std::lock_guard<std::mutex> lock(_send_mutex);
@@ -211,11 +237,11 @@ void Connection::handle_read() {
 
     if (n < 0) {
         if (saved_errno == EAGAIN || saved_errno == EWOULDBLOCK) {
-            return;   // 内核接收缓冲暂时空了,不是错误;LT 下还会再叫,等下次
+            return; // 内核接收缓冲暂时空了，不是错误；LT 模式会等待下次事件。
         }
         WARN("recv error fd=%d: %s", _socket->fd(), std::strerror(saved_errno));
-        handle_close();   // 真错误(ECONNRESET 等)必须关:否则坏 fd 留在 LT epoll 里被反复报可读→busy loop+泄漏
-        return;           // handle_close 后 this 可能即死,本路径到此为止
+        handle_close(); // 真错误必须关闭，否则无效 fd 会反复触发事件并造成忙循环。
+        return;         // 关闭后对象可能立即析构，本路径到此为止。
     }
 
     if (n == 0) {
@@ -227,8 +253,8 @@ void Connection::handle_read() {
             has_pending_send = !_pending_send.empty();
         }
         if (_send_buf.readable_bytes() == 0 && !has_pending_send) {
-            handle_close();   // 没有待发数据,直接关
-            return;           // close 后立刻收,别再碰成员
+            handle_close(); // 没有待发数据，直接关闭。
+            return;         // 关闭后不再访问成员。
         }
         // 还有没发完的:摘掉读关注(否则 LT 下 recv 会一直返 0、CPU 空转),记下"发完就关",
         // 剩下交给已在转的 handle_write —— drain 到 0 时它来收尾
@@ -254,7 +280,7 @@ void Connection::handle_read() {
         if (status == DecodeStatus::BAD) {
             WARN("bad frame fd=%d, closing connection", _socket->fd());
             handle_close();
-            return;   // handle_close 后 this 可能即死,本路径到此为止
+            return; // 关闭后对象可能立即析构，本路径到此为止。
         }
         message_cb(shared_from_this(), std::move(msg));
         {

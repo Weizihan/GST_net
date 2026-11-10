@@ -1,27 +1,32 @@
 #include "Socket.h"
+
 #include "GstLog.h"
 #include "NativeHandle.h"
 
-#include <fcntl.h>
-#include <sys/types.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
 #include <arpa/inet.h>
 #include <cerrno>
 #include <cstring>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <unistd.h>
+
 namespace GST {
 namespace NET {
 namespace {
+
+constexpr int default_backlog = 5;
 
 bool set_nonblocking(int fd) {
     const int flags = ::fcntl(fd, F_GETFL, 0);
     return flags >= 0 && ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
 }
 
-}
+} // namespace
 
-Socket::Socket(int i)
-    : _native_handle(std::make_unique<BASE::NativeHandle>(i)) {
+Socket::Socket(int native_fd)
+    : _native_handle(std::make_unique<BASE::NativeHandle>(native_fd)) {
 }
 
 Socket::~Socket() = default;
@@ -62,14 +67,14 @@ bool Socket::init(SockOption opt) {
     addr.sin_addr.s_addr = INADDR_ANY;
     addr.sin_port = htons(opt.port);
 
-    int ret = ::bind(fd(), (sockaddr*)&addr, sizeof(addr));
+    int ret = ::bind(fd(), reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
     if (ret < 0) {
         WARN("bind failed: %s", std::strerror(errno));
         _native_handle->reset();
         return false;
     }
 
-    ret = ::listen(fd(), BACK_LOG);
+    ret = ::listen(fd(), default_backlog);
     if (ret < 0) {
         WARN("listen failed: %s", std::strerror(errno));
         _native_handle->reset();
@@ -104,7 +109,7 @@ bool Socket::connect(const std::string& ip, int port) {
     }
 
     // 对端不可达时会阻塞到内核 SYN 重试耗尽(默认约两分钟),超时控制等定时器就位再做
-    if (::connect(fd(), (sockaddr*)&addr, sizeof(addr)) < 0) {
+    if (::connect(fd(), reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
         WARN("connect %s:%d failed: %s", ip.c_str(), port, std::strerror(errno));
         _native_handle->reset();
         return false;
@@ -126,7 +131,7 @@ SocketPtr Socket::new_client() {
 
     sockaddr_in client_addr{};
     socklen_t client_len = sizeof(client_addr);
-    int client_fd = ::accept(fd(), (sockaddr*)&client_addr, &client_len);
+    int client_fd = ::accept(fd(), reinterpret_cast<sockaddr*>(&client_addr), &client_len);
     if (client_fd < 0) {
         return nullptr;
     }
@@ -141,7 +146,7 @@ SocketPtr Socket::new_client() {
     return client_socket;
 }
 
-int Socket::send(const char* data, size_t len) {
+int Socket::send(const char* data, std::size_t len) {
     std::lock_guard<std::mutex> lock(_io_mutex);
     // MSG_NOSIGNAL:对端已断时让 send 返回 -1/EPIPE,而不是发 SIGPIPE 杀整个进程
     return ::send(_native_handle->native_fd(), data, len, MSG_NOSIGNAL);
@@ -152,7 +157,7 @@ int Socket::recv(std::string& msg) {
     char buffer[10240];
     int ret = ::recv(_native_handle->native_fd(), buffer, sizeof(buffer), 0);
     if (ret > 0) {
-        msg.assign(buffer, static_cast<size_t>(ret));
+        msg.assign(buffer, static_cast<std::size_t>(ret));
     } else {
         msg.clear();
     }
@@ -163,7 +168,5 @@ void Socket::close() {
     std::lock_guard<std::mutex> lock(_io_mutex);
     _native_handle->reset();
 }
-
-
-}
-}
+} // namespace NET
+} // namespace GST

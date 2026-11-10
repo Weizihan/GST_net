@@ -1,31 +1,32 @@
 #pragma once
-#include <vector>
+
+#include <cstddef>
 #include <string>
 #include <string_view>
-#include <cstddef>
+#include <vector>
 
 namespace GST {
 namespace NET {
 
 class Buffer {
 public:
-    explicit Buffer(size_t initial_size = 1024);
+    explicit Buffer(std::size_t initial_size = 1024);
 
-    void write(const char* data, size_t len);
+    void write(const char* data, std::size_t len);
     void write(const std::string& data);
 
     std::string_view peek() const;
-    void consume(size_t n);
+    void consume(std::size_t n);
 
-    size_t readable_bytes() const;
+    std::size_t readable_bytes() const;
 
 private:
-    size_t writable_bytes() const;
+    std::size_t writable_bytes() const;
     void reset_if_empty();
 
     std::vector<char> _buf;
-    size_t _read_idx;
-    size_t _write_idx;
+    std::size_t _read_idx;
+    std::size_t _write_idx;
 };
 
 } // namespace NET

@@ -1,8 +1,10 @@
 #include "Server.h"
-#include "EventLoop.h"
-#include "LengthHeaderCodec.h"
-#include "GstLog.h"
 
+#include "EventLoop.h"
+#include "GstLog.h"
+#include "LengthHeaderCodec.h"
+
+#include <utility>
 #include <vector>
 
 namespace GST {
@@ -15,6 +17,19 @@ Server::Server()
 
 Server::~Server() {
     stop();
+}
+
+void Server::set_connect_callback(ConnectCb cb) {
+    std::lock_guard<std::mutex> lock(_callback_mutex);
+    _connect_cb = std::move(cb);
+}
+
+void Server::set_message_callback(MessageCb cb) {
+    _shared_cbs.set_message(std::move(cb));
+}
+
+void Server::set_close_callback(CloseCb cb) {
+    _shared_cbs.set_close(std::move(cb));
 }
 
 bool Server::init(SockOption opt) {

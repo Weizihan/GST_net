@@ -1,5 +1,7 @@
-#include <iostream>
 #include "src/Server.h"
+
+#include <iostream>
+#include <string>
 
 int main() {
     GST::NET::Server server;

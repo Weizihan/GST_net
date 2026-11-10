@@ -1,6 +1,10 @@
 #include "TcpClient.h"
+
+#include "Codec.h"
 #include "EventLoop.h"
 #include "GstLog.h"
+
+#include <utility>
 
 namespace GST {
 namespace NET {
@@ -28,6 +32,15 @@ TcpClient::TcpClient(std::unique_ptr<Codec> codec)
 TcpClient::~TcpClient() {
     close();
     _loop->stop(BASE::ShutdownMode::Soft);
+}
+
+void TcpClient::set_message_callback(MessageCb cb) {
+    _cbs.set_message(std::move(cb));
+}
+
+void TcpClient::set_close_callback(CloseCb cb) {
+    std::lock_guard<std::mutex> lock(_callback_mutex);
+    _close_cb = std::move(cb);
 }
 
 bool TcpClient::connect(const std::string& ip, int port) {

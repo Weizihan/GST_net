@@ -1,34 +1,39 @@
-// TcpClient 冒烟测试:进程内起一个 echo Server,客户端对着它打
-// 覆盖:echo 往返 / 主动 close 不触发 close_cb / close 后 send 被拒 / 重连 / 并发首次 connect
+#include "LengthHeaderCodec.h"
+#include "Server.h"
+#include "TcpClient.h"
+
+#include <unistd.h>
+
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <utility>
 #include <vector>
-
-#include "LengthHeaderCodec.h"
-#include "Server.h"
-#include "TcpClient.h"
 
 using namespace GST::NET;
 using namespace std::chrono_literals;
 
-static int g_pass = 0;
-static int g_fail = 0;
+namespace {
 
-#define CHECK(cond, name)                          \
-    do {                                           \
-        if (cond) {                                \
-            printf("PASS  %s\n", name);            \
-            ++g_pass;                              \
-        } else {                                   \
-            printf("FAIL  %s\n", name);            \
-            ++g_fail;                              \
-        }                                          \
-    } while (0)
+int pass_count = 0;
+int fail_count = 0;
+
+void check(bool condition, const char* name) {
+    if (condition) {
+        std::printf("PASS  %s\n", name);
+        ++pass_count;
+    } else {
+        std::printf("FAIL  %s\n", name);
+        ++fail_count;
+    }
+}
+
+} // namespace
 
 int main() {
     const int port = 18402;
@@ -37,7 +42,7 @@ int main() {
     SockOption opt;
     opt.port = port;
     if (!server.init(opt)) {
-        printf("server init failed (port %d occupied?)\n", port);
+        std::printf("server init failed (port %d occupied?)\n", port);
         return 1;
     }
     server.set_message_callback([](ConnectionPtr conn, std::string data) {
@@ -50,7 +55,7 @@ int main() {
 
     {
         TcpClient no_codec(nullptr);
-        CHECK(!no_codec.connect("127.0.0.1", port), "connect without codec rejected");
+        check(!no_codec.connect("127.0.0.1", port), "connect without codec rejected");
     }
 
     {
@@ -68,19 +73,21 @@ int main() {
             close_fired = true;
         });
 
-        CHECK(client.connect("127.0.0.1", port), "connect ok");
-        CHECK(client.send("hello gst"), "send ok");
+        check(client.connect("127.0.0.1", port), "connect ok");
+        check(client.send("hello gst"), "send ok");
         {
             std::unique_lock<std::mutex> lock(mtx);
-            bool got = cv.wait_for(lock, 3s, [&]() { return !received.empty(); });
-            CHECK(got && received == "hello gst", "echo roundtrip");
+            bool got = cv.wait_for(lock, 3s, [&]() {
+                return !received.empty();
+            });
+            check(got && received == "hello gst", "echo roundtrip");
         }
 
         client.close();
         std::this_thread::sleep_for(300ms);
-        CHECK(!close_fired, "active close does not fire close_cb");
-        CHECK(!client.send("x"), "send after close rejected");
-        CHECK(client.connect("127.0.0.1", port), "reconnect ok");
+        check(!close_fired, "active close does not fire close_cb");
+        check(!client.send("x"), "send after close rejected");
+        check(client.connect("127.0.0.1", port), "reconnect ok");
     }
 
     // 4 线程同时打第一枪:engine 不 double-start、事后连接可用
@@ -103,13 +110,13 @@ int main() {
         for (auto& t : threads) {
             t.join();
         }
-        CHECK(ok_cnt.load() >= 1, "concurrent first connect: at least one wins");
+        check(ok_cnt.load() >= 1, "concurrent first connect: at least one wins");
         std::this_thread::sleep_for(200ms);
-        CHECK(client.send("after race"), "send works after concurrent connect");
+        check(client.send("after race"), "send works after concurrent connect");
     }
 
-    printf("---\n%d passed, %d failed\n", g_pass, g_fail);
-    // Server 还没有优雅退出接口(REPORT.md P1-5),先硬退进程
-    fflush(stdout);
-    _exit(g_fail == 0 ? 0 : 1);
+    std::printf("---\n%d passed, %d failed\n", pass_count, fail_count);
+    // Server 暂时没有完整的优雅退出流程，因此直接结束测试进程。
+    std::fflush(stdout);
+    _exit(fail_count == 0 ? 0 : 1);
 }

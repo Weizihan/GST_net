@@ -12,8 +12,7 @@ namespace NET {
 class LengthHeaderCodec : public Codec {
 public:
     // max_message_size:单条 body 上限,防对端用伪造的超大长度头把接收缓冲撑爆(OOM DoS)。
-    explicit LengthHeaderCodec(uint32_t max_message_size = 16 * 1024 * 1024)
-        : _max_size(max_message_size) {}
+    explicit LengthHeaderCodec(uint32_t max_message_size = 16 * 1024 * 1024);
 
     Buffer encode(const std::string& message) override;
     DecodeResult decode(Buffer& in) override;

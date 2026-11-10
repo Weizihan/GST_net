@@ -4,20 +4,20 @@
 #include <mutex>
 #include <string>
 
-#include "Codec.h"
 #include "Connection.h"
 
 namespace GST {
-namespace BASE { class EventLoop; }
+namespace BASE {
+class EventLoop;
 }
-
-namespace GST {
 namespace NET {
+
+class Codec;
 
 class TcpClient {
 public:
     using MessageCb = Connection::MessageCb;
-    using CloseCb   = Connection::CloseCb;
+    using CloseCb = Connection::CloseCb;
 
     // codec 必须显式传入,不设默认:默认协议会让"忘了配 codec"悄悄跑起来,
     // 和对端各说各话;不给 codec 则 connect 直接失败
@@ -34,27 +34,22 @@ public:
     void close();
 
     // 回调在 EventLoop callback worker 上执行；耗时业务应自行转交执行器。
-    void set_message_callback(MessageCb cb) {
-        _cbs.set_message(std::move(cb));
-    }
+    void set_message_callback(MessageCb cb);
 
     // 只在被动断线(对端关闭/出错)时触发
-    void set_close_callback(CloseCb cb) {
-        std::lock_guard<std::mutex> lock(_callback_mutex);
-        _close_cb = std::move(cb);
-    }
+    void set_close_callback(CloseCb cb);
 
 private:
     std::unique_ptr<Codec> _codec;
-    std::mutex             _callback_mutex;
-    CloseCb                _close_cb;
-    ConnectionCallbacks    _cbs;
-    bool                   _active_close = false;
-    bool                   _loop_started = false;
+    std::mutex _callback_mutex;
+    CloseCb _close_cb;
+    ConnectionCallbacks _cbs;
+    bool _active_close = false;
+    bool _loop_started = false;
 
-    std::mutex             _connect_mutex;
-    std::mutex             _conn_mutex;
-    ConnectionPtr          _conn;
+    std::mutex _connect_mutex;
+    std::mutex _conn_mutex;
+    ConnectionPtr _conn;
     std::unique_ptr<BASE::EventLoop> _loop;
 };
 

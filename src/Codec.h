@@ -24,7 +24,7 @@ struct DecodeResult {
 // 用户继承本类,自己实现一种具体协议(如「4 字节长度头 + 消息体」)。
 class Codec {
 public:
-    virtual ~Codec() = default;
+    virtual ~Codec();
 
     // 消息 -> 字节流:把一条逻辑消息编码成一个完整帧(含协议头),整帧返回。
     // encode 无状态:一条消息永远对应一个自包含的帧,不依赖调用方已有的积压数据。

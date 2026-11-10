@@ -2,9 +2,14 @@
 
 #include <arpa/inet.h>
 #include <cstring>
+#include <utility>
 
 namespace GST {
 namespace NET {
+
+LengthHeaderCodec::LengthHeaderCodec(uint32_t max_message_size)
+    : _max_size(max_message_size) {
+}
 
 Buffer LengthHeaderCodec::encode(const std::string& message) {
     Buffer frame;
@@ -28,7 +33,7 @@ DecodeResult LengthHeaderCodec::decode(Buffer& in) {
     }
 
     // body_length 已被 _max_size 卡住,这里用 size_t 相加纯为防溢出习惯
-    if (in.readable_bytes() < static_cast<size_t>(body_length) + 4) {
+    if (in.readable_bytes() < static_cast<std::size_t>(body_length) + 4) {
         return {DecodeStatus::NEED_MORE, {}};
     }
 
