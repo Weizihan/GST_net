@@ -32,7 +32,7 @@
 
 ```
 GST_net/
-├── CMakeLists.txt              # 接入 GST_EventLoop，FetchContent 拉取 GST_log
+├── CMakeLists.txt              # 复用外层提供的 Log 与 EventLoop target
 ├── main.cpp                    # 示例：echo 服务器
 ├── test_server.py             # 9 项压测/边界测试（裸 socket 自己讲协议）
 └── src/
@@ -64,13 +64,37 @@ tests/
 
 ## 构建
 
-依赖：Linux、C++17、CMake ≥ 3.16 和 pthread。GST_log 与 GST_EventLoop
-由 CMake 从 GitHub 自动获取。
+依赖：Linux、C++17、CMake ≥ 3.16、GST-Log 与 GST-EventLoop。推荐由最外层工程先创建依赖 target，再加入 GST_net：
+
+```cmake
+add_subdirectory(path/to/GST-Log)
+
+set(GST_EVENTLOOP_USE_GST_LOG ON)
+add_subdirectory(path/to/GST-EventLoop)
+
+add_subdirectory(path/to/GST_net)
+```
+
+GST_net 会复用已经存在的 `GST::Log` 和 `GST::EventLoop`，不会重复创建库，也不会用 `FORCE` 覆盖最外层配置。配置必须在对应 target 第一次创建前完成。
+
+独立构建时可以直接提供两个源码目录：
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build \
+    -DGST_LOG_DIR=/path/to/GST-Log \
+    -DGST_EVENTLOOP_DIR=/path/to/GST-EventLoop \
+    -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
+
+不设置源码目录时，CMake 会通过 `find_package` 查找已经安装的 `GSTLog` 和 `GSTEventLoop`。GST_net 安装后，下游可以直接使用：
+
+```cmake
+find_package(GSTNet CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE GST::Net)
+```
+
+可用的构建开关包括 `GST_NET_BUILD_EXAMPLES`、`GST_NET_BUILD_TESTS` 和 `GST_NET_STRICT_WARNINGS`；作为子工程引入时，示例和测试默认关闭。
 
 ## 快速开始
 
@@ -102,7 +126,7 @@ int main() {
 ## 测试
 
 ```bash
-./build/main
+./build/GST_net_echo_server
 python3 test_server.py
 ```
 

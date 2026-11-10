@@ -1,32 +1,74 @@
 cmake_minimum_required(VERSION 3.16)
-project(GST_net)
+
+if (TARGET GST::Net)
+    return()
+endif()
+
+if (TARGET GST_net)
+    message(FATAL_ERROR "GST_net target already exists without the GST::Net alias")
+endif()
+
+project(GST_net VERSION 0.2.0 LANGUAGES CXX)
+
+if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "GST_net currently implements only the Linux backend")
+endif()
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+if (CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+    set(GST_NET_STANDALONE ON)
+    set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+    include(CTest)
+    set(GST_NET_BUILD_TESTS_DEFAULT ${BUILD_TESTING})
+else()
+    set(GST_NET_STANDALONE OFF)
+    set(GST_NET_BUILD_TESTS_DEFAULT OFF)
+endif()
 
 option(GST_NET_STRICT_WARNINGS "Treat GST_net compiler warnings as errors" OFF)
+option(GST_NET_BUILD_EXAMPLES "Build GST_net examples" ${GST_NET_STANDALONE})
+option(GST_NET_BUILD_TESTS "Build GST_net tests" ${GST_NET_BUILD_TESTS_DEFAULT})
 
-# 生成 compile_commands.json，供 clangd / IDE 准确跳转与补全
-set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+if (NOT DEFINED GST_LOG_DIR)
+    set(GST_LOG_DIR "" CACHE PATH "Optional path to the GST-Log source tree")
+endif()
+if (NOT DEFINED GST_EVENTLOOP_DIR)
+    set(GST_EVENTLOOP_DIR "" CACHE PATH "Optional path to the GST-EventLoop source tree")
+endif()
+if (NOT DEFINED GST_EVENTLOOP_USE_GST_LOG)
+    set(GST_EVENTLOOP_USE_GST_LOG ON CACHE BOOL "Build GST-EventLoop with GST-Log support")
+endif()
 
-set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED True)
+if (NOT TARGET GST::Log)
+    if (GST_LOG_DIR)
+        if (NOT EXISTS "${GST_LOG_DIR}/CMakeLists.txt")
+            message(FATAL_ERROR "GST-Log not found at ${GST_LOG_DIR}")
+        endif()
+        add_subdirectory("${GST_LOG_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/GST-Log")
+    else()
+        find_package(GSTLog CONFIG REQUIRED)
+    endif()
+endif()
+if (NOT TARGET GST::Log)
+    message(FATAL_ERROR "GST-Log did not provide GST::Log")
+endif()
 
-# 下载基础库依赖
-include(FetchContent)
-FetchContent_Declare(
-    GST_log
-    GIT_REPOSITORY https://github.com/Weizihan/GST-Log.git
-    GIT_TAG        f5f5c8c62e83d211dbe49595d510939d029aadbf
-)
-FetchContent_MakeAvailable(GST_log)
+if (NOT TARGET GST::EventLoop)
+    if (GST_EVENTLOOP_DIR)
+        if (NOT EXISTS "${GST_EVENTLOOP_DIR}/CMakeLists.txt")
+            message(FATAL_ERROR "GST-EventLoop not found at ${GST_EVENTLOOP_DIR}")
+        endif()
+        add_subdirectory("${GST_EVENTLOOP_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/GST-EventLoop")
+    else()
+        find_package(GSTEventLoop CONFIG REQUIRED)
+    endif()
+endif()
+if (NOT TARGET GST::EventLoop)
+    message(FATAL_ERROR "GST-EventLoop did not provide GST::EventLoop")
+endif()
 
-set(GST_EVENTLOOP_USE_GST_LOG ON CACHE BOOL "" FORCE)
-FetchContent_Declare(
-    GST_EventLoop
-    GIT_REPOSITORY https://github.com/Weizihan/GST-EventLoop.git
-    GIT_TAG        5f9b35d8d91a302aaefe5786457d2f3c02ab87e9
-)
-FetchContent_MakeAvailable(GST_EventLoop)
-
-# 生成静态库 GST_net
 add_library(GST_net STATIC
     src/Buffer.cpp
     src/Connection.cpp
@@ -36,18 +78,72 @@ add_library(GST_net STATIC
     src/TcpClient.cpp
 )
 add_library(GST::Net ALIAS GST_net)
+set_target_properties(GST_net PROPERTIES EXPORT_NAME Net)
+
 target_include_directories(GST_net
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
+target_compile_features(GST_net PUBLIC cxx_std_17)
 target_link_libraries(GST_net
-    PRIVATE GST::Log GST::EventLoop
+    PRIVATE
+        GST::Log
+        GST::EventLoop
 )
+
 if (GST_NET_STRICT_WARNINGS)
-    target_compile_options(GST_net PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(GST_net PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    else()
+        message(WARNING "GST_NET_STRICT_WARNINGS is not configured for ${CMAKE_CXX_COMPILER_ID}")
+    endif()
 endif()
 
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -pthread")
+if (GST_NET_BUILD_EXAMPLES)
+    add_executable(GST_net_echo_server main.cpp)
+    target_link_libraries(GST_net_echo_server PRIVATE GST::Net)
+endif()
 
-add_executable(main main.cpp)
-target_link_libraries(main PRIVATE GST_net)
+if (GST_NET_BUILD_TESTS)
+    enable_testing()
+    add_executable(GST_net_tests tests/test_tcpclient.cpp)
+    target_link_libraries(GST_net_tests PRIVATE GST::Net)
+    add_test(NAME gst_net.integration COMMAND GST_net_tests)
+    set_tests_properties(gst_net.integration PROPERTIES TIMEOUT 30)
+endif()
+
+install(TARGETS GST_net EXPORT GSTNetTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+)
+install(FILES
+    src/Buffer.h
+    src/Codec.h
+    src/Connection.h
+    src/LengthHeaderCodec.h
+    src/Server.h
+    src/Socket.h
+    src/TcpClient.h
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+)
+install(EXPORT GSTNetTargets
+    NAMESPACE GST::
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/GSTNet
+)
+
+configure_package_config_file(
+    cmake/GSTNetConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/GSTNetConfig.cmake
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/GSTNet
+)
+write_basic_package_version_file(
+    ${CMAKE_CURRENT_BINARY_DIR}/GSTNetConfigVersion.cmake
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion
+)
+install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/GSTNetConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/GSTNetConfigVersion.cmake
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/GSTNet
+)
