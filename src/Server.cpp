@@ -1,11 +1,13 @@
 #include "Server.h"
 
+#include "CloseInfo.h"
 #include "EventLoop.h"
 #include "EventLoopRuntime.h"
 #include "GstLog.h"
 #include "IoRegistration.h"
 #include "LengthHeaderCodec.h"
 
+#include <exception>
 #include <utility>
 #include <vector>
 
@@ -156,7 +158,11 @@ void Server::close_connections() {
 
     for (const ConnectionPtr& connection : connections) {
         if (connection) {
-            connection->handle_close();
+            connection->handle_close({
+                CloseCode::server_stopping,
+                0,
+                "server is stopping"
+            });
         }
     }
 
@@ -204,9 +210,19 @@ void Server::on_new_connection() {
     if (connect_cb) {
         try {
             connect_cb(conn);
-        } catch (...) {
-            ERROR("connect callback threw fd=%d", client_fd);
-            conn->handle_close();
+        }
+        catch (const std::exception& error) {
+            ERROR("connect callback threw fd=%d: %s", client_fd, error.what());
+            conn->handle_close({CloseCode::callback_error, 0, error.what()});
+            return;
+        }
+        catch (...) {
+            ERROR("connect callback threw fd=%d: unknown exception", client_fd);
+            conn->handle_close({
+                CloseCode::callback_error,
+                0,
+                "unknown exception from connect callback"
+            });
             return;
         }
     }

@@ -11,6 +11,8 @@
 - **消息流而非裸字节流**：`send(message)` 即可，库自动加 4 字节大端长度头、自动拆包，用户不碰粘包/半包。
 - **明确的 send 提交结果**：`Connection::send()` 在调用线程完成校验和编码，返回 `SendResult`；`accepted` 只表示编码后的完整帧已进入连接队列，Socket 写入仍由串行 EventLoop callback 异步完成。
 - **有界发送队列**：每个连接同时限制待发送消息数量和剩余字节数；慢客户端达到上限后，新的 `send()` 返回 `queue_full`，不会无限占用服务端内存。
+- **异常按连接隔离**：connect、message、close callback 和 Codec 解码异常都不会越过 Net 边界；出错时只关闭当前连接，其他连接继续工作。
+- **明确的关闭原因**：close callback 通过 `CloseInfo` 区分对端关闭、IO、协议、Codec、callback、业务主动关闭和 Server 停止。
 - **callback 可热替换**：setter 与 callback 调度可以并发；已经取得快照的旧 callback 会执行完成，替换完成后的下一次调用使用新 callback。
 - **业务调度由应用决定**：默认用户 callback 在 EventLoop callback worker 执行；耗时业务应由应用显式投递到自己的业务执行器。
 - **非阻塞 I/O 全链路**：所有 fd `O_NONBLOCK`，写不完进发送缓冲 + 按需注册/注销 `EPOLLOUT`。
@@ -100,6 +102,7 @@ target_link_libraries(my_app PRIVATE GST::Net)
 ## 快速开始
 
 ```cpp
+#include "src/CloseInfo.h"
 #include "src/Server.h"
 
 int main() {
@@ -123,9 +126,10 @@ int main() {
             // 消息未进入发送队列。
         }
     });
-    server.set_close_callback([](GST::NET::ConnectionPtr) {
-        // 连接断开
-    });
+    server.set_close_callback(
+        [](GST::NET::ConnectionPtr, const GST::NET::CloseInfo& info) {
+            // info.code、error_code 和 error_msg 由 Net 根据关闭路径填写。
+        });
 
     server.run();  // 阻塞
     return 0;
@@ -156,6 +160,20 @@ if (!server.init(config)) {
 
 `ServerConfig::send_queue` 和 `TcpClient` 的可选 `SendQueueConfig` 参数控制每个连接的队列上限，默认最多积压 4096 条消息和 64 MiB 尚未写入 Socket 的编码数据。超过任意一项时，本次发送返回 `SendCode::queue_full`；库不会自动丢弃旧消息或关闭连接，由上层决定如何处理慢客户端。
 
+## 关闭原因与异常边界
+
+`CloseInfo::code` 由 Net 根据实际关闭路径填写，可以区分 `peer_closed`、`io_error`、`protocol_error`、`codec_error`、`callback_error`、`application_closed`、`local_closed` 和 `server_stopping`。IO 错误的 `error_code` 保存原始 `errno`；`error_msg` 保存当时的错误说明。
+
+业务需要主动关闭 Server 侧连接时，可以附带自己的错误码和说明：
+
+```cpp
+connection->close(1001, "authentication failed");
+```
+
+close callback 将收到 `application_closed`、`1001` 和对应说明。业务协议错误与 Net 内部错误通过 `CloseCode` 分开，不会混用同一个错误类别。
+
+connect 或 message callback 抛出异常时，Net 会记录异常并以 `callback_error` 关闭当前连接；Codec 解码异常对应 `codec_error`。close callback 自身抛出的异常只会被记录和吞掉，不会逃出 Net 或影响其他连接。
+
 ## 测试
 
 ```bash
@@ -166,6 +184,7 @@ python3 test_server.py
 ## Callback 与关闭线程
 
 - connect、message、close callback 都可以在运行期间替换。每次调用前复制一次 callback，执行过程中不持有配置锁。
+- message callback 或 Codec 解码异常只关闭当前连接；close callback 异常会被捕获，不会中断 EventLoop callback worker。
 - 网络被动关闭（FIN、RST、不可恢复的收发错误或非法协议帧）产生的 close callback 在 EventLoop callback worker 上执行。
 - `Server::stop()` 主动关闭剩余连接时，close callback 在 `Server::run()` 所在线程执行；同一 Connection 最多通知一次。
 - Connection 关闭时立即注销 IO 并关闭 Socket fd。外部保留的 `ConnectionPtr` 仍可安全持有，但 `send()` 返回 `SendCode::connection_closed`。

@@ -14,6 +14,18 @@
 
 namespace GST {
 namespace NET {
+namespace {
+
+CloseInfo make_io_close_info(const char* operation, int error_code) {
+    std::string error_msg = operation;
+    if (error_code != 0) {
+        error_msg += ": ";
+        error_msg += std::strerror(error_code);
+    }
+    return {CloseCode::io_error, error_code, std::move(error_msg)};
+}
+
+} // namespace
 
 void ConnectionCallbacks::set_message(MessageCb cb) {
     std::lock_guard<std::mutex> lock(_mutex);
@@ -71,7 +83,7 @@ bool Connection::start() {
         BASE::Event_type::READ_EVENT | BASE::Event_type::ERROR_EVENT,
         callback);
     if (!registration.valid()) {
-        handle_close();
+        handle_close(make_io_close_info("failed to watch socket", 0));
         return false;
     }
 
@@ -80,7 +92,7 @@ bool Connection::start() {
             BASE::Event_type::WRITE_EVENT,
             std::move(callback))) {
         _event_loop->remove(registration);
-        handle_close();
+        handle_close(make_io_close_info("failed to register socket write callback", 0));
         return false;
     }
 
@@ -103,7 +115,7 @@ bool Connection::start() {
     }
 
     if (!activation_succeeded) {
-        handle_close();
+        handle_close(make_io_close_info("failed to enable socket writing", 0));
         return false;
     }
 
@@ -127,9 +139,11 @@ void Connection::handle_event(const BASE::IoContext& context) {
     case BASE::Event_type::WRITE_EVENT:
         handle_write();
         break;
-    case BASE::Event_type::ERROR_EVENT:
-        handle_close();
+    case BASE::Event_type::ERROR_EVENT: {
+        const int error_code = _socket ? _socket->socket_error() : 0;
+        handle_close(make_io_close_info("socket error event", error_code));
         break;
+    }
     case BASE::Event_type::NONE:
         break;
     }
@@ -210,6 +224,13 @@ SendResult Connection::send(const std::string& data) {
     return {SendCode::connection_stopping, "failed to enable socket writing", 0};
 }
 
+void Connection::close(int error_code, std::string error_msg) {
+    if (error_msg.empty()) {
+        error_msg = "connection closed by application";
+    }
+    handle_close({CloseCode::application_closed, error_code, std::move(error_msg)});
+}
+
 bool Connection::is_closed() {
     std::lock_guard<std::mutex> lock(_send_mutex);
     return _closed;
@@ -219,13 +240,12 @@ int Connection::fd() const {
     return _socket ? _socket->fd() : -1;
 }
 
-void Connection::set_sys_close_callback(CloseCb cb) {
+void Connection::set_sys_close_callback(SystemCloseCb cb) {
     _sys_close_cb = std::move(cb);
 }
 
 void Connection::handle_write() {
-    bool should_close = false;
-    bool write_failed = false;
+    std::optional<CloseInfo> close_info;
     {
         std::lock_guard<std::mutex> lock(_send_mutex);
         if (_closed) {
@@ -246,23 +266,31 @@ void Connection::handle_write() {
                 }
             }
             else if (n == 0) {
-                write_failed = true;
+                close_info = make_io_close_info("socket write returned zero", 0);
             }
             else if (saved_errno != EAGAIN && saved_errno != EWOULDBLOCK) {
-                write_failed = true;
+                close_info = make_io_close_info("socket write failed", saved_errno);
             }
         }
 
-        if (!write_failed && _pending_send.empty()) {
-            should_close = _close_after_write ||
-                !_event_loop->update_io(
-                    *_io_registration,
-                    BASE::Event_type::READ_EVENT | BASE::Event_type::ERROR_EVENT);
+        if (!close_info && _pending_send.empty()) {
+            if (_close_after_write) {
+                close_info = CloseInfo{
+                    CloseCode::peer_closed,
+                    0,
+                    "peer closed connection"
+                };
+            }
+            else if (!_event_loop->update_io(
+                         *_io_registration,
+                         BASE::Event_type::READ_EVENT | BASE::Event_type::ERROR_EVENT)) {
+                close_info = make_io_close_info("failed to disable socket writing", 0);
+            }
         }
     }
 
-    if (write_failed || should_close) {
-        handle_close();
+    if (close_info) {
+        handle_close(std::move(*close_info));
     }
 }
 
@@ -276,7 +304,7 @@ void Connection::handle_read() {
             return; // 内核接收缓冲暂时空了，不是错误；LT 模式会等待下次事件。
         }
         WARN("recv error fd=%d: %s", _socket->fd(), std::strerror(saved_errno));
-        handle_close(); // 真错误必须关闭，否则无效 fd 会反复触发事件并造成忙循环。
+        handle_close(make_io_close_info("socket read failed", saved_errno));
         return;         // 关闭后对象可能立即析构，本路径到此为止。
     }
 
@@ -290,7 +318,7 @@ void Connection::handle_read() {
             _close_after_write = has_pending_send;
         }
         if (!has_pending_send) {
-            handle_close(); // 没有待发数据，直接关闭。
+            handle_close({CloseCode::peer_closed, 0, "peer closed connection"});
             return;         // 关闭后不再访问成员。
         }
         // 还有没发完的:摘掉读关注(否则 LT 下 recv 会一直返 0、CPU 空转),记下"发完就关",
@@ -298,7 +326,7 @@ void Connection::handle_read() {
         if (!_event_loop->update_io(
                 *_io_registration,
                 BASE::Event_type::WRITE_EVENT | BASE::Event_type::ERROR_EVENT)) {
-            handle_close();
+            handle_close(make_io_close_info("failed to drain socket after peer close", 0));
         }
         return;
     }
@@ -309,16 +337,52 @@ void Connection::handle_read() {
         if (!message_cb) {
             return;
         }
-        auto [status, msg] = _codec->decode(_recv_buf);
+        DecodeResult decoded{DecodeStatus::NEED_MORE, {}};
+        try {
+            decoded = _codec->decode(_recv_buf);
+        }
+        catch (const std::exception& error) {
+            ERROR("codec decode threw fd=%d: %s", _socket->fd(), error.what());
+            handle_close({CloseCode::codec_error, 0, error.what()});
+            return;
+        }
+        catch (...) {
+            ERROR("codec decode threw fd=%d: unknown exception", _socket->fd());
+            handle_close({
+                CloseCode::codec_error,
+                0,
+                "unknown exception from codec decode"
+            });
+            return;
+        }
+
+        DecodeStatus status = decoded.status;
+        std::string msg = std::move(decoded.message);
         if (status == DecodeStatus::NEED_MORE) {
             break;
         }
         if (status == DecodeStatus::BAD) {
             WARN("bad frame fd=%d, closing connection", _socket->fd());
-            handle_close();
+            handle_close({CloseCode::protocol_error, 0, "codec rejected incoming frame"});
             return; // 关闭后对象可能立即析构，本路径到此为止。
         }
-        message_cb(shared_from_this(), std::move(msg));
+        try {
+            message_cb(shared_from_this(), std::move(msg));
+        }
+        catch (const std::exception& error) {
+            ERROR("message callback threw fd=%d: %s", _socket->fd(), error.what());
+            handle_close({CloseCode::callback_error, 0, error.what()});
+            return;
+        }
+        catch (...) {
+            ERROR("message callback threw fd=%d: unknown exception", _socket->fd());
+            handle_close({
+                CloseCode::callback_error,
+                0,
+                "unknown exception from message callback"
+            });
+            return;
+        }
         {
             std::lock_guard<std::mutex> lock(_send_mutex);
             if (_closed) {
@@ -328,7 +392,7 @@ void Connection::handle_read() {
     }
 }
 
-void Connection::handle_close() {
+void Connection::handle_close(CloseInfo close_info) {
     {
         std::lock_guard<std::mutex> lock(_send_mutex);
         if (_closed) {
@@ -346,11 +410,27 @@ void Connection::handle_close() {
     }
 
     if (_sys_close_cb) {
-        _sys_close_cb(shared_from_this());
+        try {
+            _sys_close_cb(shared_from_this());
+        }
+        catch (const std::exception& error) {
+            ERROR("system close callback threw: %s", error.what());
+        }
+        catch (...) {
+            ERROR("system close callback threw: unknown exception");
+        }
     }
     CloseCb close_cb = _cbs_ptr ? _cbs_ptr->close_snapshot() : CloseCb{};
     if (close_cb) {
-        close_cb(shared_from_this());
+        try {
+            close_cb(shared_from_this(), close_info);
+        }
+        catch (const std::exception& error) {
+            ERROR("close callback threw: %s", error.what());
+        }
+        catch (...) {
+            ERROR("close callback threw: unknown exception");
+        }
     }
 }
 

@@ -8,6 +8,7 @@
 #include <string>
 
 #include "Buffer.h"
+#include "CloseInfo.h"
 #include "SendQueueConfig.h"
 #include "SendResult.h"
 #include "Socket.h"
@@ -27,7 +28,7 @@ using ConnectionPtr = std::shared_ptr<Connection>;
 
 struct ConnectionCallbacks {
     using MessageCb = std::function<void(ConnectionPtr, std::string)>;
-    using CloseCb = std::function<void(ConnectionPtr)>;
+    using CloseCb = std::function<void(ConnectionPtr, const CloseInfo&)>;
 
     void set_message(MessageCb cb);
     void set_close(CloseCb cb);
@@ -46,7 +47,7 @@ class Connection : public std::enable_shared_from_this<Connection> {
 
 public:
     using MessageCb = std::function<void(ConnectionPtr, std::string)>;
-    using CloseCb = std::function<void(ConnectionPtr)>;
+    using CloseCb = std::function<void(ConnectionPtr, const CloseInfo&)>;
 
     Connection();
     ~Connection();
@@ -57,16 +58,21 @@ public:
 
     [[nodiscard]] SendResult send(const std::string& data);
 
+    // 业务主动关闭连接时可以附带自己的错误码和说明。
+    void close(int error_code = 0, std::string error_msg = {});
+
     void handle_read();
     void handle_write();
-    void handle_close();
 
 private:
+    using SystemCloseCb = std::function<void(ConnectionPtr)>;
+
     void handle_event(const BASE::IoContext& context);
+    void handle_close(CloseInfo close_info);
     bool is_closed();
 
     int fd() const;
-    void set_sys_close_callback(CloseCb cb);
+    void set_sys_close_callback(SystemCloseCb cb);
 
     BASE::EventLoop* _event_loop = nullptr;
     std::unique_ptr<BASE::IoRegistration> _io_registration;
@@ -74,7 +80,7 @@ private:
     Buffer _recv_buf;
     const ConnectionCallbacks* _cbs_ptr = nullptr;
     Codec* _codec = nullptr; // 所有权归 Server，这里只使用，不持有。
-    CloseCb _sys_close_cb;
+    SystemCloseCb _sys_close_cb;
 
     // send 在调用线程完成编码，再把完整帧提交到 pending 队列；Socket 只由
     // 当前 Connection 的串行 EventLoop callback 写入。

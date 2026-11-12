@@ -1,5 +1,6 @@
 #include "TcpClient.h"
 
+#include "CloseInfo.h"
 #include "Codec.h"
 #include "EventLoop.h"
 #include "EventLoopRuntime.h"
@@ -13,7 +14,7 @@ namespace NET {
 TcpClient::TcpClient(std::unique_ptr<Codec> codec, SendQueueConfig send_queue_config)
     : _codec(std::move(codec)),
       _send_queue_config(send_queue_config) {
-    _cbs.set_close([this](ConnectionPtr conn) {
+    _cbs.set_close([this](ConnectionPtr conn, const CloseInfo& close_info) {
         bool active_close = false;
         {
             std::lock_guard<std::mutex> lock(_conn_mutex);
@@ -25,7 +26,7 @@ TcpClient::TcpClient(std::unique_ptr<Codec> codec, SendQueueConfig send_queue_co
             close_cb = _close_cb;
         }
         if (!active_close && close_cb) {
-            close_cb(conn);
+            close_cb(conn, close_info);
         }
     });
 }
@@ -136,7 +137,7 @@ void TcpClient::close() {
         _active_close = true;
     }
 
-    conn->handle_close();
+    conn->handle_close({CloseCode::local_closed, 0, "client closed connection"});
 
     {
         std::lock_guard<std::mutex> lock(_conn_mutex);

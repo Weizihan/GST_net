@@ -1,3 +1,4 @@
+#include "src/CloseInfo.h"
 #include "src/Server.h"
 
 #include <iostream>
@@ -23,7 +24,7 @@ int main() {
         (void)conn->send(data);
     });
 
-    server.set_close_callback([](GST::NET::ConnectionPtr) {
+    server.set_close_callback([](GST::NET::ConnectionPtr, const GST::NET::CloseInfo&) {
         std::cout << "client disconnected\n";
     });
 

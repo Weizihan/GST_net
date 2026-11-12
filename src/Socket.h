@@ -33,6 +33,7 @@ public:
 
     int fd() const;
     int local_port() const;
+    int socket_error() const;
     const BASE::NativeHandle& native_handle() const noexcept;
     bool init(SockOption opt);
     // 客户端建连:阻塞握手,成功后转 O_NONBLOCK 再交给 EventLoop

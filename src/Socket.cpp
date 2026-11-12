@@ -102,6 +102,21 @@ int Socket::local_port() const {
     return static_cast<int>(ntohs(address.sin_port));
 }
 
+int Socket::socket_error() const {
+    std::lock_guard<std::mutex> lock(_io_mutex);
+    int error_code = 0;
+    socklen_t length = sizeof(error_code);
+    if (::getsockopt(
+            _native_handle->native_fd(),
+            SOL_SOCKET,
+            SO_ERROR,
+            &error_code,
+            &length) != 0) {
+        return errno;
+    }
+    return error_code;
+}
+
 const BASE::NativeHandle& Socket::native_handle() const noexcept {
     return *_native_handle;
 }

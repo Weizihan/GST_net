@@ -1,3 +1,4 @@
+#include "CloseInfo.h"
 #include "LengthHeaderCodec.h"
 #include "Server.h"
 #include "TcpClient.h"
@@ -38,6 +39,18 @@ public:
 
     DecodeResult decode(Buffer&) const override {
         return {DecodeStatus::NEED_MORE, {}};
+    }
+};
+
+class FailingDecodeCodec final : public Codec {
+public:
+    Buffer encode(const std::string& message) const override {
+        LengthHeaderCodec codec;
+        return codec.encode(message);
+    }
+
+    DecodeResult decode(Buffer&) const override {
+        throw std::runtime_error("test decode failure");
     }
 };
 
@@ -262,6 +275,15 @@ int main() {
         SendResult first_accepted;
         SendResult second_accepted;
         SendResult message_limited;
+        CloseInfo application_close;
+        bool close_ready = false;
+        queue_server.set_close_callback(
+            [&](ConnectionPtr, const CloseInfo& close_info) {
+                std::lock_guard<std::mutex> lock(result_mutex);
+                application_close = close_info;
+                close_ready = true;
+                result_condition.notify_one();
+            });
         queue_server.set_connect_callback([&](ConnectionPtr connection) {
             const SendResult local_byte_limited = connection->send(std::string(97, 'x'));
             const SendResult local_first_accepted = connection->send("a");
@@ -276,7 +298,7 @@ int main() {
                 result_ready = true;
             }
             result_condition.notify_one();
-            connection->handle_close();
+            connection->close(7001, "bounded queue test complete");
         });
 
         std::atomic<bool> queue_run_result{false};
@@ -298,6 +320,16 @@ int main() {
               "send accepts frames within both queue limits");
         check(message_limited.code == SendCode::queue_full && message_limited.frame_bytes == 5,
               "send rejects a frame above the message limit");
+        {
+            std::unique_lock<std::mutex> lock(result_mutex);
+            check(result_condition.wait_for(lock, 3s, [&]() {
+                return close_ready;
+            }), "application close callback completes");
+        }
+        check(application_close.code == CloseCode::application_closed &&
+                  application_close.error_code == 7001 &&
+                  application_close.error_msg == "bounded queue test complete",
+              "application close preserves the user reason");
 
         if (queue_client >= 0) {
             ::close(queue_client);
@@ -305,6 +337,102 @@ int main() {
         queue_server.stop();
         queue_thread.join();
         check(queue_run_result.load(), "bounded queue Server stops cleanly");
+    }
+
+    {
+        ServerConfig exception_config;
+        exception_config.port = 0;
+        exception_config.callback_thread_num = 2;
+        Server exception_server;
+        check(exception_server.init(exception_config), "exception isolation Server initializes");
+
+        std::mutex close_mutex;
+        std::condition_variable close_condition;
+        CloseInfo close_info;
+        int close_count = 0;
+        exception_server.set_close_callback(
+            [&](ConnectionPtr, const CloseInfo& info) {
+                std::lock_guard<std::mutex> lock(close_mutex);
+                close_info = info;
+                ++close_count;
+                close_condition.notify_one();
+            });
+        exception_server.set_connect_callback([](ConnectionPtr) {
+            throw std::runtime_error("test connect callback failure");
+        });
+
+        std::atomic<bool> exception_run_result{false};
+        std::thread exception_thread([&]() {
+            exception_run_result = exception_server.run();
+        });
+
+        const int connect_failure_client = connect_to_loopback(exception_server.port());
+        check(connect_failure_client >= 0, "client reaches throwing connect callback");
+        {
+            std::unique_lock<std::mutex> lock(close_mutex);
+            check(close_condition.wait_for(lock, 3s, [&]() {
+                return close_count == 1;
+            }), "connect callback exception closes only its connection");
+        }
+        check(close_info.code == CloseCode::callback_error &&
+                  close_info.error_msg == "test connect callback failure",
+              "connect callback exception reports its close reason");
+        if (connect_failure_client >= 0) {
+            ::close(connect_failure_client);
+        }
+
+        exception_server.set_connect_callback({});
+        exception_server.set_message_callback([](ConnectionPtr, std::string) {
+            throw std::runtime_error("test message callback failure");
+        });
+        exception_server.set_close_callback(
+            [&](ConnectionPtr, const CloseInfo& info) {
+                {
+                    std::lock_guard<std::mutex> lock(close_mutex);
+                    close_info = info;
+                    ++close_count;
+                }
+                close_condition.notify_one();
+                throw std::runtime_error("test close callback failure");
+            });
+
+        const int message_failure_client = connect_to_loopback(exception_server.port());
+        check(message_failure_client >= 0, "client reaches throwing message callback");
+        if (message_failure_client >= 0) {
+            check(send_frame(message_failure_client, "trigger"),
+                  "client triggers message callback exception");
+        }
+        {
+            std::unique_lock<std::mutex> lock(close_mutex);
+            check(close_condition.wait_for(lock, 3s, [&]() {
+                return close_count == 2;
+            }), "message callback exception closes only its connection");
+        }
+        check(close_info.code == CloseCode::callback_error &&
+                  close_info.error_msg == "test message callback failure",
+              "message callback exception reports its close reason");
+        if (message_failure_client >= 0) {
+            ::close(message_failure_client);
+        }
+
+        exception_server.set_message_callback([](ConnectionPtr connection, std::string data) {
+            (void)connection->send(data);
+        });
+        exception_server.set_close_callback({});
+        const int healthy_client = connect_to_loopback(exception_server.port());
+        check(healthy_client >= 0, "Server accepts a connection after callback exceptions");
+        if (healthy_client >= 0) {
+            check(send_frame(healthy_client, "still alive"),
+                  "healthy connection sends after callback exceptions");
+            std::string response;
+            check(receive_frame(healthy_client, response) && response == "still alive",
+                  "Server continues after callback exceptions");
+            ::close(healthy_client);
+        }
+
+        exception_server.stop();
+        exception_thread.join();
+        check(exception_run_result.load(), "exception isolation Server stops cleanly");
     }
 
     int raw_server_port = 0;
@@ -346,7 +474,7 @@ int main() {
             response = std::move(data);
             response_condition.notify_one();
         });
-        client.set_close_callback([&close_fired](ConnectionPtr) {
+        client.set_close_callback([&close_fired](ConnectionPtr, const CloseInfo&) {
             close_fired = true;
         });
 
@@ -387,6 +515,56 @@ int main() {
 
     raw_server_thread.join();
     check(raw_server_result.load(), "raw echo server completes the exchange");
+
+    int decode_server_port = 0;
+    const int decode_listener = create_listener(decode_server_port);
+    check(decode_listener >= 0, "decode exception listener starts");
+    std::thread decode_server_thread([decode_listener]() {
+        const int client = ::accept(decode_listener, nullptr, nullptr);
+        if (client >= 0) {
+            std::string request;
+            if (receive_frame(client, request)) {
+                (void)send_frame(client, request);
+            }
+            char byte = 0;
+            while (::recv(client, &byte, sizeof(byte), 0) < 0 && errno == EINTR) {
+            }
+            ::close(client);
+        }
+        ::close(decode_listener);
+    });
+
+    if (decode_listener >= 0) {
+        TcpClient decode_client(std::make_unique<FailingDecodeCodec>());
+        std::mutex decode_mutex;
+        std::condition_variable decode_condition;
+        bool decode_closed = false;
+        CloseInfo decode_close_info;
+        decode_client.set_message_callback([](ConnectionPtr, std::string) {
+        });
+        decode_client.set_close_callback(
+            [&](ConnectionPtr, const CloseInfo& info) {
+                std::lock_guard<std::mutex> lock(decode_mutex);
+                decode_close_info = info;
+                decode_closed = true;
+                decode_condition.notify_one();
+            });
+        check(decode_client.connect("127.0.0.1", decode_server_port),
+              "TcpClient with throwing decoder connects");
+        check(decode_client.send("decode").accepted(),
+              "TcpClient sends before decoder exception");
+        {
+            std::unique_lock<std::mutex> lock(decode_mutex);
+            check(decode_condition.wait_for(lock, 3s, [&]() {
+                return decode_closed;
+            }), "codec exception closes only its connection");
+        }
+        check(decode_close_info.code == CloseCode::codec_error &&
+                  decode_close_info.error_msg == "test decode failure",
+              "codec exception reports its close reason");
+    }
+
+    decode_server_thread.join();
 
     std::printf("---\n%d passed, %d failed\n", pass_count, fail_count);
     return fail_count == 0 ? 0 : 1;

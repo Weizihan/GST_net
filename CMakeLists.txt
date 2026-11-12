@@ -8,7 +8,7 @@ if (TARGET GST_net)
     message(FATAL_ERROR "GST_net target already exists without the GST::Net alias")
 endif()
 
-project(GST_net VERSION 0.3.0 LANGUAGES CXX)
+project(GST_net VERSION 0.4.0 LANGUAGES CXX)
 
 if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(FATAL_ERROR "GST_net currently implements only the Linux backend")
@@ -123,6 +123,7 @@ install(TARGETS GST_net EXPORT GSTNetTargets
 )
 install(FILES
     src/Buffer.h
+    src/CloseInfo.h
     src/Codec.h
     src/Connection.h
     src/LengthHeaderCodec.h
