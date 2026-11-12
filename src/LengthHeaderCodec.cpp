@@ -2,6 +2,7 @@
 
 #include <arpa/inet.h>
 #include <cstring>
+#include <stdexcept>
 #include <utility>
 
 namespace GST {
@@ -11,15 +12,19 @@ LengthHeaderCodec::LengthHeaderCodec(uint32_t max_message_size)
     : _max_size(max_message_size) {
 }
 
-Buffer LengthHeaderCodec::encode(const std::string& message) {
-    Buffer frame;
+Buffer LengthHeaderCodec::encode(const std::string& message) const {
+    if (message.size() > _max_size) {
+        throw std::length_error("message exceeds codec limit");
+    }
+
+    Buffer frame(4 + message.size());
     uint32_t net_len = htonl(static_cast<uint32_t>(message.size()));
     frame.write(reinterpret_cast<const char*>(&net_len), 4);
     frame.write(message);
     return frame;
 }
 
-DecodeResult LengthHeaderCodec::decode(Buffer& in) {
+DecodeResult LengthHeaderCodec::decode(Buffer& in) const {
     if (in.readable_bytes() < 4) {
         return {DecodeStatus::NEED_MORE, {}};
     }

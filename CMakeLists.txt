@@ -8,7 +8,7 @@ if (TARGET GST_net)
     message(FATAL_ERROR "GST_net target already exists without the GST::Net alias")
 endif()
 
-project(GST_net VERSION 0.2.0 LANGUAGES CXX)
+project(GST_net VERSION 0.3.0 LANGUAGES CXX)
 
 if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(FATAL_ERROR "GST_net currently implements only the Linux backend")
@@ -75,6 +75,8 @@ add_library(GST_net STATIC
     src/Connection.cpp
     src/EventLoopRuntime.cpp
     src/LengthHeaderCodec.cpp
+    src/SendQueueConfig.cpp
+    src/SendResult.cpp
     src/Server.cpp
     src/Socket.cpp
     src/TcpClient.cpp
@@ -124,6 +126,8 @@ install(FILES
     src/Codec.h
     src/Connection.h
     src/LengthHeaderCodec.h
+    src/SendQueueConfig.h
+    src/SendResult.h
     src/Server.h
     src/Socket.h
     src/TcpClient.h

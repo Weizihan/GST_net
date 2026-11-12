@@ -29,12 +29,13 @@ public:
     // 消息 -> 字节流:把一条逻辑消息编码成一个完整帧(含协议头),整帧返回。
     // encode 无状态:一条消息永远对应一个自包含的帧,不依赖调用方已有的积压数据。
     // 调用方拿到帧后自行决定是直发还是排进发送缓冲。
-    virtual Buffer encode(const std::string& message) = 0;
+    // Server 会让多个 Connection 共享 Codec，send 也允许跨线程调用；实现必须可并发调用。
+    virtual Buffer encode(const std::string& message) const = 0;
 
     // 从 in 尝试切出「一条」完整消息,三态含义见 DecodeResult。
     //   NEED_MORE:不得消费 in;OK:consume 掉这条占用的字节;BAD:交由调用方关连接。
     // 调用方在一次 read 后循环调用,直到返回 NEED_MORE。
-    virtual DecodeResult decode(Buffer& in) = 0;
+    virtual DecodeResult decode(Buffer& in) const = 0;
 };
 
 } // namespace NET

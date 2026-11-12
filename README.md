@@ -9,7 +9,8 @@
 - **内部托管 EventLoop**：GST_net 负责 Socket、Connection、Buffer 和协议，epoll、eventfd、IO 注册与回调调度由内部 EventLoop 完成，应用不需要额外管理 Loop。
 - **明确的执行模型**：Engine owner 线程只管理 epoll 和注册状态；`callback_thread_num` 个 EventLoop 回调线程执行网络回调，同一 Connection 串行、不同 Connection 可并行。
 - **消息流而非裸字节流**：`send(message)` 即可，库自动加 4 字节大端长度头、自动拆包，用户不碰粘包/半包。
-- **跨线程 send 提交**：`Connection::send()` 把完整消息放入连接自己的 pending 队列；实际编码、Socket 写入和发送 Buffer 只在该 Connection 的串行 EventLoop callback 中执行。
+- **明确的 send 提交结果**：`Connection::send()` 在调用线程完成校验和编码，返回 `SendResult`；`accepted` 只表示编码后的完整帧已进入连接队列，Socket 写入仍由串行 EventLoop callback 异步完成。
+- **有界发送队列**：每个连接同时限制待发送消息数量和剩余字节数；慢客户端达到上限后，新的 `send()` 返回 `queue_full`，不会无限占用服务端内存。
 - **callback 可热替换**：setter 与 callback 调度可以并发；已经取得快照的旧 callback 会执行完成，替换完成后的下一次调用使用新 callback。
 - **业务调度由应用决定**：默认用户 callback 在 EventLoop callback worker 执行；耗时业务应由应用显式投递到自己的业务执行器。
 - **非阻塞 I/O 全链路**：所有 fd `O_NONBLOCK`，写不完进发送缓冲 + 按需注册/注销 `EPOLLOUT`。
@@ -117,7 +118,10 @@ int main() {
         // 新连接建立
     });
     server.set_message_callback([](GST::NET::ConnectionPtr conn, std::string data) {
-        conn->send(data);   // echo：库自动加长度头发回
+        const auto result = conn->send(data);   // echo：同步编码并提交，Socket 异步写入
+        if (!result.accepted()) {
+            // 消息未进入发送队列。
+        }
     });
     server.set_close_callback([](GST::NET::ConnectionPtr) {
         // 连接断开
@@ -144,6 +148,14 @@ if (!server.init(config)) {
 
 同一进程中的 Server 和 TcpClient 共享一个内部 EventLoopRuntime，因此不会重复创建 Loop。首个成功初始化的 Server 决定 `engine_num` 和 `callback_thread_num`；后续 Server 若给出不同的 Loop 配置会初始化失败，避免静默覆盖。建议由最外层应用先初始化主 Server，再创建 TcpClient。
 
+## send 结果语义
+
+`Connection::send()` 和 `TcpClient::send()` 返回 `SendResult`。`result.accepted()` 为 `true` 表示消息已经在调用线程完成 Codec 编码，并作为完整帧进入本地发送队列；`frame_bytes` 是该帧编码后的字节数。该结果不表示系统 `send(2)` 已经执行，也不表示对端已经收到或处理消息。
+
+消息未进入队列时，`code` 会区分连接关闭、连接正在停止、消息过大、队列已满和编码失败。
+
+`ServerConfig::send_queue` 和 `TcpClient` 的可选 `SendQueueConfig` 参数控制每个连接的队列上限，默认最多积压 4096 条消息和 64 MiB 尚未写入 Socket 的编码数据。超过任意一项时，本次发送返回 `SendCode::queue_full`；库不会自动丢弃旧消息或关闭连接，由上层决定如何处理慢客户端。
+
 ## 测试
 
 ```bash
@@ -156,6 +168,6 @@ python3 test_server.py
 - connect、message、close callback 都可以在运行期间替换。每次调用前复制一次 callback，执行过程中不持有配置锁。
 - 网络被动关闭（FIN、RST、不可恢复的收发错误或非法协议帧）产生的 close callback 在 EventLoop callback worker 上执行。
 - `Server::stop()` 主动关闭剩余连接时，close callback 在 `Server::run()` 所在线程执行；同一 Connection 最多通知一次。
-- Connection 关闭时立即注销 IO 并关闭 Socket fd。外部保留的 `ConnectionPtr` 仍可安全持有，但 `send()` 返回 `false`。
+- Connection 关闭时立即注销 IO 并关闭 Socket fd。外部保留的 `ConnectionPtr` 仍可安全持有，但 `send()` 返回 `SendCode::connection_closed`。
 
 `test_server.py` 仍可用于裸 Socket 协议和边界场景验证，需要先启动 `./output/main`。

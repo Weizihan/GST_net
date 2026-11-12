@@ -8,6 +8,7 @@
 #include <unordered_map>
 
 #include "Connection.h"
+#include "SendQueueConfig.h"
 #include "Socket.h"
 
 namespace GST {
@@ -27,6 +28,7 @@ struct ServerConfig {
     std::size_t callback_thread_num = 4;
     bool is_unique_port = true;
     bool is_block = false;
+    SendQueueConfig send_queue;
 };
 
 class Server {

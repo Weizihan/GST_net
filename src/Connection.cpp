@@ -7,6 +7,9 @@
 
 #include <cerrno>
 #include <cstring>
+#include <exception>
+#include <optional>
+#include <stdexcept>
 #include <utility>
 
 namespace GST {
@@ -35,14 +38,16 @@ ConnectionCallbacks::CloseCb ConnectionCallbacks::close_snapshot() const {
 Connection::Connection() = default;
 Connection::~Connection() = default;
 
-bool Connection::init(SocketPtr socket, BASE::EventLoop* loop, const ConnectionCallbacks* cbs, Codec* codec) {
-    if (!socket || socket->fd() < 0 || !loop || !codec) {
+bool Connection::init(SocketPtr socket, BASE::EventLoop* loop, const ConnectionCallbacks* cbs,
+                      Codec* codec, const SendQueueConfig& send_queue_config) {
+    if (!socket || socket->fd() < 0 || !loop || !codec || !send_queue_config.valid()) {
         return false;
     }
     _socket = socket;
     _cbs_ptr = cbs;
     _event_loop = loop;
     _codec = codec;
+    _send_queue_config = send_queue_config;
     return true;
 }
 
@@ -130,21 +135,66 @@ void Connection::handle_event(const BASE::IoContext& context) {
     }
 }
 
-bool Connection::send(const std::string& data) {
-    std::lock_guard<std::mutex> lock(_send_mutex);
-    if (_closed || _peer_eof || !_event_loop) {
-        return false;
+SendResult Connection::send(const std::string& data) {
+    Codec* codec = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(_send_mutex);
+        if (_closed || !_event_loop) {
+            return {SendCode::connection_closed, "connection is closed", 0};
+        }
+        if (_peer_eof) {
+            return {SendCode::connection_stopping, "connection is stopping", 0};
+        }
+        codec = _codec;
     }
 
-    _pending_send.push_back(data);
+    if (!codec) {
+        return {SendCode::encode_failed, "connection has no codec", 0};
+    }
+
+    std::optional<Buffer> frame;
+    try {
+        frame.emplace(codec->encode(data));
+    } catch (const std::length_error& error) {
+        return {SendCode::message_too_large, error.what(), 0};
+    } catch (const std::exception& error) {
+        return {SendCode::encode_failed, error.what(), 0};
+    } catch (...) {
+        return {SendCode::encode_failed, "codec encode failed", 0};
+    }
+
+    const std::size_t frame_size = frame->readable_bytes();
+    if (frame_size == 0) {
+        return {SendCode::encode_failed, "codec produced an empty frame", 0};
+    }
+
+    std::lock_guard<std::mutex> lock(_send_mutex);
+    if (_closed || !_event_loop) {
+        return {SendCode::connection_closed, "connection is closed", 0};
+    }
+    if (_peer_eof) {
+        return {SendCode::connection_stopping, "connection is stopping", 0};
+    }
+
+    if (_pending_send.size() >= _send_queue_config.max_queued_messages) {
+        return {SendCode::queue_full, "send queue message limit reached", frame_size};
+    }
+    if (frame_size > _send_queue_config.max_queued_bytes ||
+        _queued_bytes > _send_queue_config.max_queued_bytes - frame_size) {
+        return {SendCode::queue_full, "send queue byte limit reached", frame_size};
+    }
+
+    _pending_send.push_back(std::move(*frame));
+    _queued_bytes += frame_size;
     // Server 的 connect callback 执行期间尚未激活 IO。此时 send() 只接受
-    // 完整消息并排队，start() 会在注册完成后开启 WRITE 关注。
+    // 已编码的完整帧并排队，start() 会在注册完成后开启 WRITE 关注。
     if (!_io_registration) {
-        return true;
+        return {SendCode::accepted, {}, frame_size};
     }
     if (!_io_registration->valid()) {
+        _queued_bytes -= frame_size;
         _pending_send.pop_back();
-        return false;
+        return {SendCode::connection_stopping, "IO registration is inactive", 0};
     }
 
     if (_event_loop->update_io(
@@ -152,11 +202,12 @@ bool Connection::send(const std::string& data) {
             BASE::Event_type::READ_EVENT |
                 BASE::Event_type::WRITE_EVENT |
                 BASE::Event_type::ERROR_EVENT)) {
-        return true;
+        return {SendCode::accepted, {}, frame_size};
     }
 
+    _queued_bytes -= frame_size;
     _pending_send.pop_back();
-    return false;
+    return {SendCode::connection_stopping, "failed to enable socket writing", 0};
 }
 
 bool Connection::is_closed() {
@@ -173,61 +224,45 @@ void Connection::set_sys_close_callback(CloseCb cb) {
 }
 
 void Connection::handle_write() {
+    bool should_close = false;
+    bool write_failed = false;
     {
         std::lock_guard<std::mutex> lock(_send_mutex);
         if (_closed) {
             return;
         }
-        while (!_pending_send.empty()) {
-            Buffer frame = _codec->encode(_pending_send.front());
+
+        if (!_pending_send.empty()) {
+            Buffer& frame = _pending_send.front();
             const std::string_view view = frame.peek();
-            _send_buf.write(view.data(), view.size());
-            _pending_send.pop_front();
-        }
-    }
-
-    const std::string_view view = _send_buf.peek();
-    if (view.empty()) {
-        bool should_close = false;
-        {
-            std::lock_guard<std::mutex> lock(_send_mutex);
-            if (!_pending_send.empty()) {
-                return;
+            const int n = _socket->send(view.data(), view.size());
+            const int saved_errno = errno;
+            if (n > 0) {
+                const std::size_t sent = static_cast<std::size_t>(n);
+                frame.consume(sent);
+                _queued_bytes -= sent;
+                if (frame.readable_bytes() == 0) {
+                    _pending_send.pop_front();
+                }
             }
+            else if (n == 0) {
+                write_failed = true;
+            }
+            else if (saved_errno != EAGAIN && saved_errno != EWOULDBLOCK) {
+                write_failed = true;
+            }
+        }
+
+        if (!write_failed && _pending_send.empty()) {
             should_close = _close_after_write ||
                 !_event_loop->update_io(
                     *_io_registration,
                     BASE::Event_type::READ_EVENT | BASE::Event_type::ERROR_EVENT);
         }
-        if (should_close) {
-            handle_close();
-        }
-        return;
     }
 
-    int n = _socket->send(view.data(), view.size());
-    if (n > 0) {
-        _send_buf.consume(static_cast<size_t>(n));
-    } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+    if (write_failed || should_close) {
         handle_close();
-        return;
-    }
-
-    if (_send_buf.readable_bytes() == 0) {
-        bool should_close = false;
-        {
-            std::lock_guard<std::mutex> lock(_send_mutex);
-            if (!_pending_send.empty()) {
-                return;
-            }
-            should_close = _close_after_write ||
-                !_event_loop->update_io(
-                    *_io_registration,
-                    BASE::Event_type::READ_EVENT | BASE::Event_type::ERROR_EVENT);
-        }
-        if (should_close) {
-            handle_close();
-        }
     }
 }
 
@@ -252,14 +287,14 @@ void Connection::handle_read() {
             std::lock_guard<std::mutex> lock(_send_mutex);
             _peer_eof = true;
             has_pending_send = !_pending_send.empty();
+            _close_after_write = has_pending_send;
         }
-        if (_send_buf.readable_bytes() == 0 && !has_pending_send) {
+        if (!has_pending_send) {
             handle_close(); // 没有待发数据，直接关闭。
             return;         // 关闭后不再访问成员。
         }
         // 还有没发完的:摘掉读关注(否则 LT 下 recv 会一直返 0、CPU 空转),记下"发完就关",
         // 剩下交给已在转的 handle_write —— drain 到 0 时它来收尾
-        _close_after_write = true;
         if (!_event_loop->update_io(
                 *_io_registration,
                 BASE::Event_type::WRITE_EVENT | BASE::Event_type::ERROR_EVENT)) {
@@ -301,6 +336,7 @@ void Connection::handle_close() {
         }
         _closed = true;
         _pending_send.clear();
+        _queued_bytes = 0;
         if (_event_loop && _io_registration && _io_registration->valid()) {
             _event_loop->remove(*_io_registration);
         }

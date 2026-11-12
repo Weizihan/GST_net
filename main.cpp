@@ -20,7 +20,7 @@ int main() {
     });
 
     server.set_message_callback([](GST::NET::ConnectionPtr conn, std::string data) {
-        conn->send(data);
+        (void)conn->send(data);
     });
 
     server.set_close_callback([](GST::NET::ConnectionPtr) {

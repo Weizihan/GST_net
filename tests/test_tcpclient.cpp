@@ -17,6 +17,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -28,6 +29,17 @@ namespace {
 
 int pass_count = 0;
 int fail_count = 0;
+
+class FailingCodec final : public Codec {
+public:
+    Buffer encode(const std::string&) const override {
+        throw std::runtime_error("test encode failure");
+    }
+
+    DecodeResult decode(Buffer&) const override {
+        return {DecodeStatus::NEED_MORE, {}};
+    }
+};
 
 void check(bool condition, const char* name) {
     if (condition) {
@@ -157,7 +169,7 @@ int main() {
     check(!conflicting_server.init(rejected_config), "a second Server cannot overwrite the shared Loop config");
 
     server.set_message_callback([](ConnectionPtr connection, std::string data) {
-        connection->send(data);
+        (void)connection->send(data);
     });
 
     std::atomic<bool> server_run_result{false};
@@ -195,8 +207,12 @@ int main() {
 
         check(first_client.connect("127.0.0.1", server.port()), "first TcpClient shares the Server runtime");
         check(second_client.connect("127.0.0.1", server.port()), "second TcpClient shares the Server runtime");
-        check(first_client.send("first"), "first TcpClient sends through the shared runtime");
-        check(second_client.send("second"), "second TcpClient sends through the shared runtime");
+        const SendResult first_send = first_client.send("first");
+        const SendResult second_send = second_client.send("second");
+        check(first_send.accepted() && first_send.frame_bytes == 9,
+              "first TcpClient accepts an encoded frame");
+        check(second_send.accepted() && second_send.frame_bytes == 10,
+              "second TcpClient accepts an encoded frame");
         {
             std::unique_lock<std::mutex> lock(response_mutex);
             const bool received = response_condition.wait_for(lock, 3s, [&]() {
@@ -208,9 +224,88 @@ int main() {
         second_client.close();
     }
 
+    {
+        TcpClient client(std::make_unique<FailingCodec>());
+        check(client.connect("127.0.0.1", server.port()),
+              "TcpClient with a custom codec shares the Server runtime");
+        const SendResult failed = client.send("message");
+        check(failed.code == SendCode::encode_failed &&
+                  failed.err_msg == "test encode failure" &&
+                  !failed.accepted(),
+              "TcpClient reports codec exceptions synchronously");
+        client.close();
+    }
+
     server.stop();
     server_thread.join();
     check(server_run_result.load(), "Server stops cleanly");
+
+    {
+        ServerConfig invalid_config;
+        invalid_config.port = 0;
+        invalid_config.send_queue.max_queued_messages = 0;
+        Server invalid_server;
+        check(!invalid_server.init(invalid_config), "Server rejects invalid send queue limits");
+
+        ServerConfig queue_config;
+        queue_config.port = 0;
+        queue_config.callback_thread_num = 2;
+        queue_config.send_queue.max_queued_messages = 2;
+        queue_config.send_queue.max_queued_bytes = 100;
+        Server queue_server;
+        check(queue_server.init(queue_config), "Server accepts bounded send queue limits");
+
+        std::mutex result_mutex;
+        std::condition_variable result_condition;
+        bool result_ready = false;
+        SendResult byte_limited;
+        SendResult first_accepted;
+        SendResult second_accepted;
+        SendResult message_limited;
+        queue_server.set_connect_callback([&](ConnectionPtr connection) {
+            const SendResult local_byte_limited = connection->send(std::string(97, 'x'));
+            const SendResult local_first_accepted = connection->send("a");
+            const SendResult local_second_accepted = connection->send("b");
+            const SendResult local_message_limited = connection->send("c");
+            {
+                std::lock_guard<std::mutex> lock(result_mutex);
+                byte_limited = local_byte_limited;
+                first_accepted = local_first_accepted;
+                second_accepted = local_second_accepted;
+                message_limited = local_message_limited;
+                result_ready = true;
+            }
+            result_condition.notify_one();
+            connection->handle_close();
+        });
+
+        std::atomic<bool> queue_run_result{false};
+        std::thread queue_thread([&]() {
+            queue_run_result = queue_server.run();
+        });
+
+        const int queue_client = connect_to_loopback(queue_server.port());
+        check(queue_client >= 0, "raw client connects to bounded queue Server");
+        {
+            std::unique_lock<std::mutex> lock(result_mutex);
+            check(result_condition.wait_for(lock, 3s, [&]() {
+                return result_ready;
+            }), "bounded queue callback completes");
+        }
+        check(byte_limited.code == SendCode::queue_full && byte_limited.frame_bytes == 101,
+              "send rejects a frame above the byte limit");
+        check(first_accepted.accepted() && second_accepted.accepted(),
+              "send accepts frames within both queue limits");
+        check(message_limited.code == SendCode::queue_full && message_limited.frame_bytes == 5,
+              "send rejects a frame above the message limit");
+
+        if (queue_client >= 0) {
+            ::close(queue_client);
+        }
+        queue_server.stop();
+        queue_thread.join();
+        check(queue_run_result.load(), "bounded queue Server stops cleanly");
+    }
 
     int raw_server_port = 0;
     const int listener = create_listener(raw_server_port);
@@ -220,10 +315,15 @@ int main() {
     std::thread raw_server_thread([listener, &raw_server_result]() {
         const int client = ::accept(listener, nullptr, nullptr);
         if (client >= 0) {
-            std::string request;
-            if (receive_frame(client, request) && send_frame(client, request)) {
-                raw_server_result = true;
+            bool success = true;
+            for (int index = 0; index < 2; ++index) {
+                std::string request;
+                if (!receive_frame(client, request) || !send_frame(client, request)) {
+                    success = false;
+                    break;
+                }
             }
+            raw_server_result = success;
             char byte = 0;
             while (::recv(client, &byte, sizeof(byte), 0) < 0 && errno == EINTR) {
             }
@@ -233,7 +333,10 @@ int main() {
     });
 
     if (listener >= 0) {
-        TcpClient client(std::make_unique<LengthHeaderCodec>());
+        SendQueueConfig client_queue_config;
+        client_queue_config.max_queued_messages = 1;
+        client_queue_config.max_queued_bytes = 16;
+        TcpClient client(std::make_unique<LengthHeaderCodec>(12), client_queue_config);
         std::mutex response_mutex;
         std::condition_variable response_condition;
         std::string response;
@@ -248,7 +351,12 @@ int main() {
         });
 
         check(client.connect("127.0.0.1", raw_server_port), "TcpClient connects to raw server");
-        check(client.send("hello client"), "TcpClient sends a framed message");
+        const SendResult oversized = client.send("hello client!");
+        check(oversized.code == SendCode::message_too_large && !oversized.accepted(),
+              "TcpClient rejects an oversized message synchronously");
+        const SendResult accepted = client.send("hello client");
+        check(accepted.accepted() && accepted.frame_bytes == 16,
+              "TcpClient reports the accepted encoded byte count");
         {
             std::unique_lock<std::mutex> lock(response_mutex);
             const bool received = response_condition.wait_for(lock, 3s, [&response]() {
@@ -256,8 +364,25 @@ int main() {
             });
             check(received && response == "hello client", "TcpClient receives the framed response");
         }
+        {
+            std::lock_guard<std::mutex> lock(response_mutex);
+            response.clear();
+        }
+        const SendResult reused = client.send("again");
+        check(reused.accepted() && reused.frame_bytes == 9,
+              "TcpClient reuses queue capacity after a frame is written");
+        {
+            std::unique_lock<std::mutex> lock(response_mutex);
+            const bool received = response_condition.wait_for(lock, 3s, [&response]() {
+                return !response.empty();
+            });
+            check(received && response == "again", "TcpClient receives a second framed response");
+        }
         client.close();
         check(!close_fired.load(), "active close does not invoke the close callback");
+        const SendResult after_close = client.send("late");
+        check(after_close.code == SendCode::connection_closed && !after_close.accepted(),
+              "TcpClient reports sends after close");
     }
 
     raw_server_thread.join();

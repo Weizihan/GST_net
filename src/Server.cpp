@@ -69,6 +69,9 @@ bool Server::init_locked() {
     if (_initialized) {
         return false;
     }
+    if (!_config.send_queue.valid()) {
+        return false;
+    }
 
     BASE::EventLoopConfig loop_config;
     loop_config.engine_num = _config.engine_num;
@@ -170,7 +173,7 @@ void Server::on_new_connection() {
     }
 
     auto conn = std::make_shared<Connection>();
-    if (!conn->init(client, &_runtime->loop(), &_shared_cbs, _codec.get())) {
+    if (!conn->init(client, &_runtime->loop(), &_shared_cbs, _codec.get(), _config.send_queue)) {
         return;
     }
 
@@ -192,7 +195,7 @@ void Server::on_new_connection() {
 
     // connect callback 定义 Connection 对用户可见的发布阶段。IO 在它返回后
     // 才激活，从而保证同一连接的 message callback 不会抢先或并发进入。
-    // 回调期间 send() 只进入 Connection 的 pending 队列。
+    // 回调期间 send() 同步编码并进入 Connection 的 pending 队列。
     ConnectCb connect_cb;
     {
         std::lock_guard<std::mutex> lock(_callback_mutex);

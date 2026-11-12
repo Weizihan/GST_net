@@ -10,8 +10,9 @@
 namespace GST {
 namespace NET {
 
-TcpClient::TcpClient(std::unique_ptr<Codec> codec)
-    : _codec(std::move(codec)) {
+TcpClient::TcpClient(std::unique_ptr<Codec> codec, SendQueueConfig send_queue_config)
+    : _codec(std::move(codec)),
+      _send_queue_config(send_queue_config) {
     _cbs.set_close([this](ConnectionPtr conn) {
         bool active_close = false;
         {
@@ -49,6 +50,10 @@ bool TcpClient::connect(const std::string& ip, int port) {
         WARN("connect rejected: no codec");
         return false;
     }
+    if (!_send_queue_config.valid()) {
+        WARN("connect rejected: invalid send queue limits");
+        return false;
+    }
     {
         std::lock_guard<std::mutex> lock(_conn_mutex);
         if (_conn) {
@@ -73,7 +78,7 @@ bool TcpClient::connect(const std::string& ip, int port) {
     }
 
     auto conn = std::make_shared<Connection>();
-    if (!conn->init(socket, &_runtime->loop(), &_cbs, _codec.get())) {
+    if (!conn->init(socket, &_runtime->loop(), &_cbs, _codec.get(), _send_queue_config)) {
         return false;
     }
     conn->set_sys_close_callback([this](ConnectionPtr closed) {
@@ -101,14 +106,14 @@ bool TcpClient::connect(const std::string& ip, int port) {
     return true;
 }
 
-bool TcpClient::send(const std::string& data) {
+SendResult TcpClient::send(const std::string& data) {
     ConnectionPtr conn;
     {
         std::lock_guard<std::mutex> lock(_conn_mutex);
         conn = _conn;
     }
     if (!conn) {
-        return false;
+        return {SendCode::connection_closed, "client is not connected", 0};
     }
     return conn->send(data);
 }

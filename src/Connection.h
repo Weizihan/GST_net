@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -7,6 +8,8 @@
 #include <string>
 
 #include "Buffer.h"
+#include "SendQueueConfig.h"
+#include "SendResult.h"
 #include "Socket.h"
 
 namespace GST {
@@ -48,10 +51,11 @@ public:
     Connection();
     ~Connection();
 
-    bool init(SocketPtr socket, BASE::EventLoop* loop, const ConnectionCallbacks* cbs, Codec* codec);
+    bool init(SocketPtr socket, BASE::EventLoop* loop, const ConnectionCallbacks* cbs,
+              Codec* codec, const SendQueueConfig& send_queue_config);
     bool start();
 
-    bool send(const std::string& data);
+    [[nodiscard]] SendResult send(const std::string& data);
 
     void handle_read();
     void handle_write();
@@ -68,19 +72,20 @@ private:
     std::unique_ptr<BASE::IoRegistration> _io_registration;
     SocketPtr _socket;
     Buffer _recv_buf;
-    Buffer _send_buf;
     const ConnectionCallbacks* _cbs_ptr = nullptr;
     Codec* _codec = nullptr; // 所有权归 Server，这里只使用，不持有。
     CloseCb _sys_close_cb;
 
-    // 外部线程只向 pending 队列提交消息；Socket 和 _send_buf 仍只由
-    // 当前 Connection 的串行 EventLoop callback 操作。
+    // send 在调用线程完成编码，再把完整帧提交到 pending 队列；Socket 只由
+    // 当前 Connection 的串行 EventLoop callback 写入。
     std::mutex _send_mutex;
-    std::deque<std::string> _pending_send;
+    std::deque<Buffer> _pending_send;
+    SendQueueConfig _send_queue_config;
+    std::size_t _queued_bytes{0};
     bool _closed = false;
     bool _peer_eof = false;
 
-    // 对端已 EOF、但 _send_buf 还有没发完的数据:等 handle_write drain 到 0 再真正关
+    // 对端已 EOF、但队列还有没发完的数据：等 handle_write 排空后再真正关闭。
     bool _close_after_write = false;
 };
 
