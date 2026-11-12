@@ -67,12 +67,12 @@ bool TcpClient::connect(const std::string& ip, int port) {
         return false;
     }
 
-    if (!_runtime || !_runtime->start()) {
+    if (!_runtime) {
         BASE::EventLoopConfig loop_config;
-        loop_config.engine_num = 1;
+        loop_config.io.engine_num = 1;
         loop_config.callback_thread_num = 1;
-        std::shared_ptr<detail::EventLoopRuntime> runtime = detail::EventLoopRuntime::acquire(loop_config);
-        if (!runtime || !runtime->start()) {
+        std::shared_ptr<detail::EventLoopRuntime> runtime = detail::EventLoopRuntime::create(loop_config);
+        if (!runtime) {
             return false;
         }
         _runtime = std::move(runtime);

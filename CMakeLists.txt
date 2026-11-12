@@ -115,6 +115,10 @@ if (GST_NET_BUILD_TESTS)
     target_link_libraries(GST_net_tests PRIVATE GST::Net)
     add_test(NAME gst_net.integration COMMAND GST_net_tests)
     set_tests_properties(gst_net.integration PROPERTIES TIMEOUT 30)
+    add_executable(GST_net_runtime_tests tests/test_runtime.cpp)
+    target_link_libraries(GST_net_runtime_tests PRIVATE GST::Net GST::EventLoop)
+    add_test(NAME gst_net.runtime COMMAND GST_net_runtime_tests)
+    set_tests_properties(gst_net.runtime PROPERTIES TIMEOUT 20)
 endif()
 
 install(TARGETS GST_net EXPORT GSTNetTargets

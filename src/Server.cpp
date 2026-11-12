@@ -76,9 +76,9 @@ bool Server::init_locked() {
     }
 
     BASE::EventLoopConfig loop_config;
-    loop_config.engine_num = _config.engine_num;
+    loop_config.io.engine_num = _config.engine_num;
     loop_config.callback_thread_num = _config.callback_thread_num;
-    std::shared_ptr<detail::EventLoopRuntime> runtime = detail::EventLoopRuntime::acquire(loop_config, true);
+    std::shared_ptr<detail::EventLoopRuntime> runtime = detail::EventLoopRuntime::create(loop_config);
     if (!runtime) {
         return false;
     }
@@ -94,23 +94,8 @@ bool Server::init_locked() {
         return false;
     }
 
-    BASE::IoRegistration listen_registration = runtime->loop().watch_io(
-        socket->native_handle(),
-        BASE::Event_type::READ_EVENT | BASE::Event_type::ERROR_EVENT,
-        [this](const BASE::IoContext& context) {
-            if (context.event_type == BASE::Event_type::READ_EVENT) {
-                on_new_connection();
-            } else if (context.event_type == BASE::Event_type::ERROR_EVENT) {
-                WARN("listen socket error fd=%d", _sock_ptr->fd());
-            }
-        });
-    if (!listen_registration.valid()) {
-        return false;
-    }
-
     _runtime = std::move(runtime);
     _sock_ptr = std::move(socket);
-    _listen_registration = std::make_unique<BASE::IoRegistration>(std::move(listen_registration));
     _initialized = true;
     return true;
 }
@@ -128,8 +113,24 @@ bool Server::run() {
         _running = true;
     }
 
-    const bool started = _runtime->start();
-    const bool completed = started && _runtime->wait();
+    // init 只准备资源；直到 run 才注册监听，其他 Client 的启动不会提前触发 accept。
+    BASE::IoRegistration listen_registration = _runtime->loop().watch_io(
+        _sock_ptr->native_handle(),
+        BASE::Event_type::READ_EVENT | BASE::Event_type::ERROR_EVENT,
+        [this](const BASE::IoContext& context) {
+            if (BASE::has_event(context.event_type, BASE::Event_type::READ_EVENT)) {
+                on_new_connection();
+            }
+            if (BASE::has_event(context.event_type, BASE::Event_type::ERROR_EVENT)) {
+                WARN("listen socket error fd=%d", _sock_ptr->fd());
+            }
+        });
+    const bool started = listen_registration.valid();
+    _listen_registration = std::make_unique<BASE::IoRegistration>(std::move(listen_registration));
+    if (!started) {
+        _runtime->stop();
+    }
+    const bool completed = _runtime->wait();
 
     // EventLoop 收尾完成后不再有网络回调，可以安全关闭剩余连接。
     close_connections();
@@ -252,7 +253,7 @@ void Server::stop() {
         runtime = _runtime;
     }
     if (runtime) {
-        runtime->stop(BASE::ShutdownMode::Soft);
+        runtime->stop();
     }
 }
 

@@ -87,15 +87,6 @@ bool Connection::start() {
         return false;
     }
 
-    if (!_event_loop->set_io_callback(
-            registration,
-            BASE::Event_type::WRITE_EVENT,
-            std::move(callback))) {
-        _event_loop->remove(registration);
-        handle_close(make_io_close_info("failed to register socket write callback", 0));
-        return false;
-    }
-
     bool activation_succeeded = true;
     {
         std::lock_guard<std::mutex> lock(_send_mutex);
@@ -132,20 +123,15 @@ void Connection::handle_event(const BASE::IoContext& context) {
         }
     }
 
-    switch (context.event_type) {
-    case BASE::Event_type::READ_EVENT:
+    if (BASE::has_event(context.event_type, BASE::Event_type::READ_EVENT)) {
         handle_read();
-        break;
-    case BASE::Event_type::WRITE_EVENT:
+    }
+    if (!is_closed() && BASE::has_event(context.event_type, BASE::Event_type::WRITE_EVENT)) {
         handle_write();
-        break;
-    case BASE::Event_type::ERROR_EVENT: {
+    }
+    if (!is_closed() && BASE::has_event(context.event_type, BASE::Event_type::ERROR_EVENT)) {
         const int error_code = _socket ? _socket->socket_error() : 0;
         handle_close(make_io_close_info("socket error event", error_code));
-        break;
-    }
-    case BASE::Event_type::NONE:
-        break;
     }
 }
 

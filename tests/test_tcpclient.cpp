@@ -179,7 +179,7 @@ int main() {
     check(!server.init(rejected_config), "second successful init is rejected");
 
     Server conflicting_server;
-    check(!conflicting_server.init(rejected_config), "a second Server cannot overwrite the shared Loop config");
+    check(conflicting_server.init(rejected_config), "a second Server has an independent Loop config");
 
     server.set_message_callback([](ConnectionPtr connection, std::string data) {
         (void)connection->send(data);
@@ -218,8 +218,8 @@ int main() {
             response_condition.notify_all();
         });
 
-        check(first_client.connect("127.0.0.1", server.port()), "first TcpClient shares the Server runtime");
-        check(second_client.connect("127.0.0.1", server.port()), "second TcpClient shares the Server runtime");
+        check(first_client.connect("127.0.0.1", server.port()), "first TcpClient owns its runtime");
+        check(second_client.connect("127.0.0.1", server.port()), "second TcpClient owns its runtime");
         const SendResult first_send = first_client.send("first");
         const SendResult second_send = second_client.send("second");
         check(first_send.accepted() && first_send.frame_bytes == 9,

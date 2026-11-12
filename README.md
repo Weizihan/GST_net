@@ -150,7 +150,7 @@ if (!server.init(config)) {
 
 构造函数只保存配置，不创建 Socket、线程或 EventLoop，因此失败统一由 `init()` 返回。若构造时保存了 `config1`，随后调用 `init(config2)`，以 `config2` 为准。第一次初始化成功后再次调用 `init()` 会返回 `false`；运行期热加载暂未实现。
 
-同一进程中的 Server 和 TcpClient 共享一个内部 EventLoopRuntime，因此不会重复创建 Loop。首个成功初始化的 Server 决定 `engine_num` 和 `callback_thread_num`；后续 Server 若给出不同的 Loop 配置会初始化失败，避免静默覆盖。建议由最外层应用先初始化主 Server，再创建 TcpClient。
+每个 Server/TcpClient 独立拥有内部 EventLoopRuntime，配置和停止互不影响，也不占用应用自己创建的 Loop。这里的实例独立与构建时只链接一份库是两件事。Runtime 不额外创建协调线程；Server::run() 在调用线程阻塞，init() 后、run() 前不会接受连接。显式共享运行环境的 NetContext 留在 TODO，不使用隐藏单例。
 
 ## send 结果语义
 
