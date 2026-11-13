@@ -111,6 +111,11 @@ endif()
 
 if (GST_NET_BUILD_TESTS)
     enable_testing()
+    add_test(NAME gst_net.installed COMMAND ${CMAKE_COMMAND}
+        "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}" "-DBINARY=${CMAKE_CURRENT_BINARY_DIR}"
+        "-DCONFIG=$<CONFIG>" "-DCOMPILER=${CMAKE_CXX_COMPILER}" "-DFLAGS=${CMAKE_CXX_FLAGS}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/Installed_test.cmake")
+    set_tests_properties(gst_net.installed PROPERTIES TIMEOUT 120)
     if(GST_LOG_DIR AND GST_EVENTLOOP_DIR)
         add_test(NAME gst_net.packaging COMMAND ${CMAKE_COMMAND}
             "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}" "-DBINARY=${CMAKE_CURRENT_BINARY_DIR}"
