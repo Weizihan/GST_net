@@ -29,3 +29,13 @@
 - 新增自动值（含低软上限、无限值）、显式边界及溢出、禁止更改限制、连接配额、1000 突发连接、64 预算和两类 fd 故障注入回归。
 - 普通及 ASan/UBSan（包含泄漏检测）各 29/29 个 CTest 通过。
 - 1000 个突发连接：普通 76.528 ms，ASan/UBSan 143.010 ms，最大单轮均为 64；两次重开失败的退避约 201–202 ms，accept 调用仅 4–5 次，没有空转。
+
+## B4：Client 默认内联与 Socket 精简
+
+- TcpClientConfig 统一保存 callback_thread_num 和 send_queue；默认 0，实际为 engine、Timer 两个线程；可显式启用回调线程池。
+- Server 默认仍为 engine、Timer 和 4 个回调线程，run 调用线程属于应用，不是隐藏协调线程。
+- 删除 UDP、is_block 和未使用的 _type；is_unique_port 改为 reuse_port，默认 false；Socket 按值持有 NativeHandle，保留 IO 互斥锁。
+- 内联模式等待 IO owner 前释放发送锁；失败时关闭连接，不在解锁后按旧队尾位置回滚。
+- 新增实际线程数量和全部回收检查、端口复用开关、500 条并发内联回显；已有自身析构与跨 Client 析构回归改在默认内联模式执行。
+- 线程已 join 后 /proc task 条目可能短暂滞留，测试仅在核对内核条目消失时允许 100 ms 可见性窗口；库没有增加等待超时兜底。
+- 普通及 ASan/UBSan（包含泄漏检测）各 33/33 个 CTest 通过。

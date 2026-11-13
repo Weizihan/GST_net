@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <cstddef>
 #include <mutex>
 #include <string>
 
@@ -15,6 +16,12 @@ namespace detail {
 class EventLoopRuntime;
 }
 
+struct TcpClientConfig {
+    // 0：IO 在 engine 执行，Timer 使用独立线程，不创建回调线程池。
+    std::size_t callback_thread_num{0};
+    SendQueueConfig send_queue;
+};
+
 class TcpClient {
 public:
     using MessageCb = Connection::MessageCb;
@@ -23,7 +30,7 @@ public:
     // codec 必须显式传入,不设默认:默认协议会让"忘了配 codec"悄悄跑起来,
     // 和对端各说各话;不给 codec 则 connect 直接失败
     explicit TcpClient(std::unique_ptr<Codec> codec,
-                       SendQueueConfig send_queue_config = SendQueueConfig{});
+                       TcpClientConfig config = TcpClientConfig{});
     ~TcpClient();
 
     // 阻塞式建连,成功返回后即可 send。对端不可达会阻塞到内核超时(约两分钟),
@@ -35,7 +42,7 @@ public:
     // 主动断开,不触发 close_callback(用户自己调的自己知道)
     void close();
 
-    // 回调在 EventLoop callback worker 上执行；耗时业务应自行转交执行器。
+    // 默认在 engine 线程执行；耗时业务应自行转交执行器或配置回调线程池。
     void set_message_callback(MessageCb cb);
 
     // 只在被动断线(对端关闭/出错)时触发
@@ -43,7 +50,7 @@ public:
 
 private:
     std::shared_ptr<const Codec> _codec;
-    SendQueueConfig _send_queue_config;
+    TcpClientConfig _config;
     std::mutex _callback_mutex;
     CloseCb _close_cb;
     ConnectionCallbacks _cbs;

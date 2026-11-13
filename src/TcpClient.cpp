@@ -13,9 +13,9 @@
 namespace GST {
 namespace NET {
 
-TcpClient::TcpClient(std::unique_ptr<Codec> codec, SendQueueConfig send_queue_config)
+TcpClient::TcpClient(std::unique_ptr<Codec> codec, TcpClientConfig config)
     : _codec(std::move(codec)),
-      _send_queue_config(send_queue_config) {
+      _config(std::move(config)) {
     _cbs.set_close([this](ConnectionPtr conn, const CloseInfo& close_info) {
         CloseCb close_cb;
         {
@@ -57,7 +57,7 @@ bool TcpClient::connect(const std::string& ip, int port) {
         WARN("connect rejected: no codec");
         return false;
     }
-    if (!_send_queue_config.valid()) {
+    if (!_config.send_queue.valid()) {
         WARN("connect rejected: invalid send queue limits");
         return false;
     }
@@ -76,7 +76,7 @@ bool TcpClient::connect(const std::string& ip, int port) {
     if (!_runtime) {
         BASE::EventLoopConfig loop_config;
         loop_config.io.engine_num = 1;
-        loop_config.callback_thread_num = 1;
+        loop_config.callback_thread_num = _config.callback_thread_num;
         std::shared_ptr<detail::EventLoopRuntime> runtime = detail::EventLoopRuntime::create(loop_config);
         if (!runtime) {
             return false;
@@ -85,7 +85,7 @@ bool TcpClient::connect(const std::string& ip, int port) {
     }
 
     auto conn = std::make_shared<Connection>();
-    if (!conn->init(socket, &_runtime->loop(), &_cbs, _codec, _send_queue_config)) {
+    if (!conn->init(socket, &_runtime->loop(), &_cbs, _codec, _config.send_queue)) {
         return false;
     }
     conn->set_sys_close_callback([this](ConnectionPtr closed) {

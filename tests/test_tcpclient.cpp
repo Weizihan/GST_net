@@ -461,9 +461,9 @@ int main() {
     });
 
     if (listener >= 0) {
-        SendQueueConfig client_queue_config;
-        client_queue_config.max_queued_messages = 1;
-        client_queue_config.max_queued_bytes = 16;
+        TcpClientConfig client_queue_config;
+        client_queue_config.send_queue.max_queued_messages = 1;
+        client_queue_config.send_queue.max_queued_bytes = 16;
         TcpClient client(std::make_unique<LengthHeaderCodec>(12), client_queue_config);
         std::mutex response_mutex;
         std::condition_variable response_condition;

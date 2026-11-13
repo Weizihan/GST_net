@@ -4,26 +4,22 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include "NativeHandle.h"
 
 namespace GST {
-namespace BASE {
-class NativeHandle;
-}
 namespace NET {
 class Socket;
 
 using SocketPtr = std::shared_ptr<Socket>;
 enum NetType {
-    TCP,
-    UDP
+    TCP
 };
 
 struct SockOption {
     NetType type = TCP;
     int port = 8002;
-    // true: 独占监听端口；false: 使用 Linux SO_REUSEPORT 允许多个监听者共享。
-    bool is_unique_port = true;
-    bool is_block = false;
+    // 显式开启 Linux SO_REUSEPORT；默认不共享监听端口。
+    bool reuse_port = false;
 };
 
 class Socket {
@@ -44,9 +40,8 @@ public:
     void close();
 
 private:
-    std::unique_ptr<BASE::NativeHandle> _native_handle;
+    BASE::NativeHandle _native_handle;
     mutable std::mutex _io_mutex;
-    NetType _type;
 };
 
 } // namespace NET

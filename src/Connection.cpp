@@ -174,7 +174,7 @@ SendResult Connection::send(const std::string& data) {
         return {SendCode::encode_failed, "codec produced an empty frame", 0};
     }
 
-    std::lock_guard<std::mutex> lock(_send_mutex);
+    std::unique_lock<std::mutex> lock(_send_mutex);
     if (_closed || !_event_loop) {
         return {SendCode::connection_closed, "connection is closed", 0};
     }
@@ -203,16 +203,18 @@ SendResult Connection::send(const std::string& data) {
         return {SendCode::connection_stopping, "IO registration is inactive", 0};
     }
 
-    if (_event_loop->update_io(
-            *_io_registration,
+    const BASE::IoRegistration registration = *_io_registration;
+    // engine 在内联模式下也会进入发送状态机，不能持锁等待它执行命令。
+    lock.unlock();
+    if (registration.update(
             BASE::Event_type::READ_EVENT |
                 BASE::Event_type::WRITE_EVENT |
                 BASE::Event_type::ERROR_EVENT)) {
         return {SendCode::accepted, {}, frame_size};
     }
 
-    _queued_bytes -= frame_size;
-    _pending_send.pop_back();
+    // 解锁后队列可能已经推进，不能再假定队尾仍是本次帧。
+    handle_close(make_io_close_info("failed to enable socket writing", 0));
     return {SendCode::connection_stopping, "failed to enable socket writing", 0};
 }
 

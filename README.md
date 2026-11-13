@@ -8,6 +8,7 @@
 
 - **内部托管 EventLoop**：GST_net 负责 Socket、Connection、Buffer 和协议，epoll、eventfd、IO 注册与回调调度由内部 EventLoop 完成，应用不需要额外管理 Loop。
 - **明确的执行模型**：Engine owner 线程只管理 epoll 和注册状态；`callback_thread_num` 个 EventLoop 回调线程执行网络回调，同一 Connection 串行、不同 Connection 可并行。
+- **Client 默认内联**：TcpClient 默认仅 2 个内部线程（engine、独立 Timer），IO 及用户网络回调直接在 engine 执行；Server 默认仍为线程池模式。
 - **消息流而非裸字节流**：`send(message)` 即可，库自动加 4 字节大端长度头、自动拆包，用户不碰粘包/半包。
 - **明确的 send 提交结果**：`Connection::send()` 在调用线程完成校验和编码，返回 `SendResult`；`accepted` 只表示编码后的完整帧已进入连接队列，Socket 写入仍由串行 EventLoop callback 异步完成。
 - **有界发送队列**：每个连接同时限制待发送消息数量和剩余字节数；慢客户端达到上限后，新的 `send()` 返回 `queue_full`，不会无限占用服务端内存。
@@ -158,7 +159,11 @@ if (!server.init(config)) {
 
 消息未进入队列时，`code` 会区分连接关闭、连接正在停止、消息过大、队列已满和编码失败。
 
-`ServerConfig::send_queue` 和 `TcpClient` 的可选 `SendQueueConfig` 参数控制每个连接的队列上限，默认最多积压 4096 条消息和 64 MiB 尚未写入 Socket 的编码数据。超过任意一项时，本次发送返回 `SendCode::queue_full`；库不会自动丢弃旧消息或关闭连接，由上层决定如何处理慢客户端。
+`ServerConfig::send_queue` 和 `TcpClientConfig::send_queue` 控制每个连接的队列上限，默认最多积压 4096 条消息和 64 MiB 尚未写入 Socket 的编码数据。超过任意一项时，本次发送返回 `SendCode::queue_full`；库不会自动丢弃旧消息或关闭连接，由上层决定如何处理慢客户端。
+
+TcpClient 的第二个构造参数为总配置 TcpClientConfig；callback_thread_num 默认为 0，可设置为正数启用回调线程池。默认 Client 的线程数为 1 个 engine 加 1 个 Timer；默认 Server 则为 1 个 engine、1 个 Timer、4 个回调线程，调用 run 的应用线程另算。Timer 未合入 epoll。内联回调阻塞期间会阻塞该 engine 的全部 IO，应自行转移耗时业务。reuse_port 默认 false，仅显式开启时允许共享监听端口；所有 Socket 均为非阻塞。
+
+UDP 暂未实现，已删除误导性的 UDP 枚举；后续需求见 TODO.md。
 
 ## 关闭原因与异常边界
 

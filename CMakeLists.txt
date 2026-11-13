@@ -91,9 +91,10 @@ target_include_directories(GST_net
 )
 target_compile_features(GST_net PUBLIC cxx_std_17)
 target_link_libraries(GST_net
+    PUBLIC
+        GST::EventLoop
     PRIVATE
         GST::Log
-        GST::EventLoop
 )
 
 if (GST_NET_STRICT_WARNINGS)
@@ -137,6 +138,12 @@ if (GST_NET_BUILD_TESTS)
     foreach(accept_case auto_limit explicit_limit infinite_limit burst connection_cap emfile_backoff enfile_backoff)
         add_test(NAME gst_net.${accept_case} COMMAND GST_net_accept_tests ${accept_case})
         set_tests_properties(gst_net.${accept_case} PROPERTIES TIMEOUT 15)
+    endforeach()
+    add_executable(GST_net_inline_tests tests/test_inline.cpp)
+    target_link_libraries(GST_net_inline_tests PRIVATE GST::Net)
+    foreach(inline_case default_threads configured_threads reuse_port concurrent_send)
+        add_test(NAME gst_net.${inline_case} COMMAND GST_net_inline_tests ${inline_case})
+        set_tests_properties(gst_net.${inline_case} PROPERTIES TIMEOUT 15)
     endforeach()
 endif()
 

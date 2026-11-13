@@ -129,8 +129,7 @@ bool Server::init_locked() {
     SockOption socket_option;
     socket_option.type = _config.type;
     socket_option.port = _config.port;
-    socket_option.is_unique_port = _config.is_unique_port;
-    socket_option.is_block = _config.is_block;
+    socket_option.reuse_port = _config.reuse_port;
 
     auto socket = std::make_shared<Socket>();
     if (!socket->init(socket_option)) {

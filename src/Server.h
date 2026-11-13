@@ -30,8 +30,7 @@ struct ServerConfig {
     std::size_t callback_thread_num = 4;
     // 0：按当前 RLIMIT_NOFILE 软上限减 64 自动计算，结果至少为 1。
     std::size_t max_connections = 0;
-    bool is_unique_port = true;
-    bool is_block = false;
+    bool reuse_port = false;
     SendQueueConfig send_queue;
 };
 
