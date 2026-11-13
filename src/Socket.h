@@ -24,7 +24,7 @@ struct SockOption {
 
 class Socket {
 public:
-    Socket(int native_fd = -1);
+    Socket(int native_fd = -1, std::string logger_name = "gst.net");
     ~Socket();
 
     int fd() const;
@@ -40,6 +40,8 @@ public:
     void close();
 
 private:
+    friend class Connection;
+    const std::string _logger_name;
     BASE::NativeHandle _native_handle;
     mutable std::mutex _io_mutex;
 };

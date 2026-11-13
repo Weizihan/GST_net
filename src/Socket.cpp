@@ -5,6 +5,7 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <cstring>
+#include <utility>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -24,15 +25,15 @@ bool set_nonblocking(int fd) {
 
 } // namespace
 
-Socket::Socket(int native_fd)
-    : _native_handle(native_fd) {
+Socket::Socket(int native_fd, std::string logger_name)
+    : _logger_name(std::move(logger_name)), _native_handle(native_fd) {
 }
 
 Socket::~Socket() = default;
 
 bool Socket::init(SockOption opt) {
     if (opt.type != NetType::TCP) {
-        GST_LOG_WARN("unsupported network type");
+        GST_LOG_WARN_NAME(_logger_name, "unsupported network type");
         return false;
     }
 
@@ -44,20 +45,20 @@ bool Socket::init(SockOption opt) {
     int enable = 1;
     if (::setsockopt(fd(), SOL_SOCKET, SO_REUSEADDR,
                      &enable, sizeof(enable)) != 0) {
-        GST_LOG_WARN("setsockopt SO_REUSEADDR failed: %s", std::strerror(errno));
+        GST_LOG_WARN_NAME(_logger_name, "setsockopt SO_REUSEADDR failed: %s", std::strerror(errno));
         _native_handle.reset();
         return false;
     }
     if (opt.reuse_port &&
         ::setsockopt(fd(), SOL_SOCKET, SO_REUSEPORT,
                      &enable, sizeof(enable)) != 0) {
-        GST_LOG_WARN("setsockopt SO_REUSEPORT failed: %s", std::strerror(errno));
+        GST_LOG_WARN_NAME(_logger_name, "setsockopt SO_REUSEPORT failed: %s", std::strerror(errno));
         _native_handle.reset();
         return false;
     }
     // 批量 accept 必须在队列耗尽时返回 EAGAIN，不能等待下一条连接。
     if (!set_nonblocking(fd())) {
-        GST_LOG_WARN("set listener nonblocking failed: %s", std::strerror(errno));
+        GST_LOG_WARN_NAME(_logger_name, "set listener nonblocking failed: %s", std::strerror(errno));
         _native_handle.reset();
         return false;
     }
@@ -69,14 +70,14 @@ bool Socket::init(SockOption opt) {
 
     int ret = ::bind(fd(), reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
     if (ret < 0) {
-        GST_LOG_WARN("bind failed: %s", std::strerror(errno));
+        GST_LOG_WARN_NAME(_logger_name, "bind failed: %s", std::strerror(errno));
         _native_handle.reset();
         return false;
     }
 
     ret = ::listen(fd(), default_backlog);
     if (ret < 0) {
-        GST_LOG_WARN("listen failed: %s", std::strerror(errno));
+        GST_LOG_WARN_NAME(_logger_name, "listen failed: %s", std::strerror(errno));
         _native_handle.reset();
         return false;
     }
@@ -138,14 +139,14 @@ bool Socket::connect(const std::string& ip, int port) {
 
     // 对端不可达时会阻塞到内核 SYN 重试耗尽(默认约两分钟),超时控制等定时器就位再做
     if (::connect(fd(), reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
-        GST_LOG_WARN("connect %s:%d failed: %s", ip.c_str(), port, std::strerror(errno));
+        GST_LOG_WARN_NAME(_logger_name, "connect %s:%d failed: %s", ip.c_str(), port, std::strerror(errno));
         _native_handle.reset();
         return false;
     }
 
     // 握手完成后才转非阻塞:EventLoop 监听的 fd 必须 O_NONBLOCK
     if (!set_nonblocking(fd())) {
-        GST_LOG_WARN("set connected socket nonblocking failed: %s", std::strerror(errno));
+        GST_LOG_WARN_NAME(_logger_name, "set connected socket nonblocking failed: %s", std::strerror(errno));
         _native_handle.reset();
         return false;
     }
@@ -162,7 +163,7 @@ SocketPtr Socket::new_client() {
         return nullptr;
     }
 
-    auto client_socket = std::make_shared<Socket>(client_fd);
+    auto client_socket = std::make_shared<Socket>(client_fd, _logger_name);
     return client_socket;
 }
 

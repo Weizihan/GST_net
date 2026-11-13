@@ -57,16 +57,20 @@ bool TcpClient::set_close_callback(CloseCb cb) {
 
 bool TcpClient::connect(const std::string& ip, int port) {
     std::unique_lock<std::mutex> connect_lock(_connect_mutex);
+    if (_config.logger_name.empty()) {
+        GST_LOG_ERROR_NAME("gst.net", "logger_name must not be empty");
+        return false;
+    }
     if (!_cbs.message) {
-        GST_LOG_ERROR_NAME("gst.net", "TcpClient::connect requires a message callback; set it before connect");
+        GST_LOG_ERROR_NAME(_config.logger_name, "TcpClient::connect requires a message callback; set it before connect");
         return false;
     }
     if (!_codec) {
-        GST_LOG_WARN("connect rejected: no codec");
+        GST_LOG_WARN_NAME(_config.logger_name, "connect rejected: no codec");
         return false;
     }
     if (!_config.send_queue.valid()) {
-        GST_LOG_WARN("connect rejected: invalid send queue limits");
+        GST_LOG_WARN_NAME(_config.logger_name, "connect rejected: invalid send queue limits");
         return false;
     }
     {
@@ -76,13 +80,14 @@ bool TcpClient::connect(const std::string& ip, int port) {
         }
     }
 
-    auto socket = std::make_shared<Socket>();
+    auto socket = std::make_shared<Socket>(-1, _config.logger_name);
     if (!socket->connect(ip, port)) {
         return false;
     }
 
     if (!_runtime) {
         BASE::EventLoopConfig loop_config;
+        loop_config.logger_name = _config.logger_name;
         loop_config.io.engine_num = 1;
         loop_config.callback_thread_num = _config.callback_thread_num;
         std::shared_ptr<detail::EventLoopRuntime> runtime = detail::EventLoopRuntime::create(loop_config);
@@ -117,7 +122,7 @@ bool TcpClient::connect(const std::string& ip, int port) {
         if (_conn == conn) {
             _conn.reset();
         }
-        GST_LOG_ERROR("failed to watch client fd=%d", socket->fd());
+        GST_LOG_ERROR_NAME(_config.logger_name, "failed to watch client fd=%d", socket->fd());
         return false;
     }
 

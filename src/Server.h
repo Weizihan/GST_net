@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <unordered_map>
 
@@ -24,6 +25,7 @@ class EventLoopRuntime;
 }
 
 struct ServerConfig {
+    std::string logger_name{"gst.net"};
     NetType type = TCP;
     int port = 8002;
     std::size_t engine_num = 1;

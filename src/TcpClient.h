@@ -17,6 +17,7 @@ class EventLoopRuntime;
 }
 
 struct TcpClientConfig {
+    std::string logger_name{"gst.net"};
     // 0：IO 在 engine 执行，Timer 使用独立线程，不创建回调线程池。
     std::size_t callback_thread_num{0};
     SendQueueConfig send_queue;

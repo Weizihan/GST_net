@@ -397,12 +397,12 @@ void Connection::decode_messages() {
             decoded = _codec->decode(_recv_buf);
         }
         catch (const std::exception& error) {
-            GST_LOG_ERROR("codec decode threw fd=%d: %s", _socket->fd(), error.what());
+            GST_LOG_ERROR_NAME(_socket->_logger_name, "codec decode threw fd=%d: %s", _socket->fd(), error.what());
             handle_close({CloseCode::codec_error, 0, error.what()});
             return;
         }
         catch (...) {
-            GST_LOG_ERROR("codec decode threw fd=%d: unknown exception", _socket->fd());
+            GST_LOG_ERROR_NAME(_socket->_logger_name, "codec decode threw fd=%d: unknown exception", _socket->fd());
             handle_close({
                 CloseCode::codec_error,
                 0,
@@ -417,7 +417,7 @@ void Connection::decode_messages() {
             break;
         }
         if (status == DecodeStatus::BAD) {
-            GST_LOG_WARN("bad frame fd=%d, closing connection", _socket->fd());
+            GST_LOG_WARN_NAME(_socket->_logger_name, "bad frame fd=%d, closing connection", _socket->fd());
             handle_close({CloseCode::protocol_error, 0, "codec rejected incoming frame"});
             return; // 关闭后对象可能立即析构，本路径到此为止。
         }
@@ -425,12 +425,12 @@ void Connection::decode_messages() {
             _cbs_ptr->message(shared_from_this(), std::move(msg));
         }
         catch (const std::exception& error) {
-            GST_LOG_ERROR("message callback threw fd=%d: %s", _socket->fd(), error.what());
+            GST_LOG_ERROR_NAME(_socket->_logger_name, "message callback threw fd=%d: %s", _socket->fd(), error.what());
             handle_close({CloseCode::callback_error, 0, error.what()});
             return;
         }
         catch (...) {
-            GST_LOG_ERROR("message callback threw fd=%d: unknown exception", _socket->fd());
+            GST_LOG_ERROR_NAME(_socket->_logger_name, "message callback threw fd=%d: unknown exception", _socket->fd());
             handle_close({
                 CloseCode::callback_error,
                 0,
@@ -477,10 +477,10 @@ void Connection::handle_close(CloseInfo close_info) {
             _sys_close_cb(shared_from_this());
         }
         catch (const std::exception& error) {
-            GST_LOG_ERROR("system close callback threw: %s", error.what());
+            GST_LOG_ERROR_NAME(_socket->_logger_name, "system close callback threw: %s", error.what());
         }
         catch (...) {
-            GST_LOG_ERROR("system close callback threw: unknown exception");
+            GST_LOG_ERROR_NAME(_socket->_logger_name, "system close callback threw: unknown exception");
         }
     }
     const CloseCb& close_cb = _cbs_ptr->close;
@@ -489,10 +489,10 @@ void Connection::handle_close(CloseInfo close_info) {
             close_cb(shared_from_this(), close_info);
         }
         catch (const std::exception& error) {
-            GST_LOG_ERROR("close callback threw: %s", error.what());
+            GST_LOG_ERROR_NAME(_socket->_logger_name, "close callback threw: %s", error.what());
         }
         catch (...) {
-            GST_LOG_ERROR("close callback threw: unknown exception");
+            GST_LOG_ERROR_NAME(_socket->_logger_name, "close callback threw: unknown exception");
         }
     }
 }

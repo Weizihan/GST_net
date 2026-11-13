@@ -105,18 +105,22 @@ bool Server::init_locked() {
     if (_initialized) {
         return false;
     }
+    if (_config.logger_name.empty()) {
+        GST_LOG_ERROR_NAME("gst.net", "logger_name must not be empty");
+        return false;
+    }
     if (!_config.send_queue.valid()) {
         return false;
     }
     if (_config.callback_thread_num == 0 && _config.engine_num > 1) {
-        GST_LOG_ERROR_NAME("gst.net", "Server inline callbacks require engine_num=1; "
+        GST_LOG_ERROR_NAME(_config.logger_name, "Server inline callbacks require engine_num=1; "
                    "use one engine or enable a callback thread pool");
         return false;
     }
 
     rlimit limit{};
     if (::getrlimit(RLIMIT_NOFILE, &limit) != 0) {
-        GST_LOG_ERROR_NAME("gst.net", "getrlimit(RLIMIT_NOFILE) failed: %s", std::strerror(errno));
+        GST_LOG_ERROR_NAME(_config.logger_name, "getrlimit(RLIMIT_NOFILE) failed: %s", std::strerror(errno));
         return false;
     }
     constexpr std::uintmax_t fd_margin = 64;
@@ -127,17 +131,18 @@ bool Server::init_locked() {
         max_connections = static_cast<std::size_t>(std::min<std::uintmax_t>(available,
             std::numeric_limits<std::size_t>::max()));
     } else if (max_connections > soft_limit || soft_limit - max_connections < fd_margin) {
-        GST_LOG_ERROR_NAME("gst.net", "max_connections=%zu exceeds RLIMIT_NOFILE soft limit=%ju with 64 reserved; "
+        GST_LOG_ERROR_NAME(_config.logger_name, "max_connections=%zu exceeds RLIMIT_NOFILE soft limit=%ju with 64 reserved; "
                    "raise ulimit -n or reduce max_connections", max_connections, soft_limit);
         return false;
     }
     auto reserve_fd = std::make_unique<BASE::NativeHandle>(::open("/dev/null", O_RDONLY | O_CLOEXEC));
     if (!*reserve_fd) {
-        GST_LOG_ERROR_NAME("gst.net", "cannot reserve an fd: %s", std::strerror(errno));
+        GST_LOG_ERROR_NAME(_config.logger_name, "cannot reserve an fd: %s", std::strerror(errno));
         return false;
     }
 
     BASE::EventLoopConfig loop_config;
+    loop_config.logger_name = _config.logger_name;
     loop_config.io.engine_num = _config.engine_num;
     loop_config.callback_thread_num = _config.callback_thread_num;
     std::shared_ptr<detail::EventLoopRuntime> runtime = detail::EventLoopRuntime::create(loop_config);
@@ -150,7 +155,7 @@ bool Server::init_locked() {
     socket_option.port = _config.port;
     socket_option.reuse_port = _config.reuse_port;
 
-    auto socket = std::make_shared<Socket>();
+    auto socket = std::make_shared<Socket>(-1, _config.logger_name);
     if (!socket->init(socket_option)) {
         return false;
     }
@@ -161,7 +166,7 @@ bool Server::init_locked() {
     _max_connections = max_connections;
     _initialized = true;
     if (_config.max_connections == 0) {
-        GST_LOG_INFO_NAME("gst.net", "auto max_connections=%zu from RLIMIT_NOFILE soft limit=%ju (reserve 64)",
+        GST_LOG_INFO_NAME(_config.logger_name, "auto max_connections=%zu from RLIMIT_NOFILE soft limit=%ju (reserve 64)",
                   _max_connections, soft_limit);
     }
     return true;
@@ -178,7 +183,7 @@ bool Server::run() {
             return false;
         }
         if (!_shared_cbs.message) {
-            GST_LOG_ERROR_NAME("gst.net", "Server::run requires a message callback; set it before run");
+            GST_LOG_ERROR_NAME(_config.logger_name, "Server::run requires a message callback; set it before run");
             return false;
         }
         _callbacks_frozen = true;
@@ -220,7 +225,7 @@ BASE::IoRegistration Server::watch_listener() {
                 accept_connections(context.self);
             }
             if (BASE::has_event(context.event_type, BASE::Event_type::ERROR_EVENT)) {
-                GST_LOG_WARN("listen socket error fd=%d", _sock_ptr->fd());
+                GST_LOG_WARN_NAME(_config.logger_name, "listen socket error fd=%d", _sock_ptr->fd());
             }
         });
 }
@@ -264,7 +269,7 @@ void Server::accept_connections(const BASE::IoRegistration& registration) {
             if (error_code == EMFILE || error_code == ENFILE) {
                 handle_fd_exhaustion(registration);
             } else if (error_code != EAGAIN && error_code != EWOULDBLOCK) {
-                GST_LOG_WARN_NAME("gst.net", "accept4 failed: %s", std::strerror(error_code));
+                GST_LOG_WARN_NAME(_config.logger_name, "accept4 failed: %s", std::strerror(error_code));
             }
             return;
         }
@@ -304,7 +309,7 @@ void Server::schedule_accept_retry() {
                 return;
             }
             if (watch_listener().registration_id() == 0) {
-                GST_LOG_ERROR_NAME("gst.net", "failed to restore listener after fd exhaustion");
+                GST_LOG_ERROR_NAME(_config.logger_name, "failed to restore listener after fd exhaustion");
                 stop();
             }
         });
@@ -331,7 +336,7 @@ void Server::on_new_connection(SocketPtr client) {
         _connections[client_fd] = conn;
     }
 
-    GST_LOG_INFO("new connection fd=%d", client_fd);
+    GST_LOG_INFO_NAME(_config.logger_name, "new connection fd=%d", client_fd);
 
     // connect callback 定义 Connection 对用户可见的发布阶段。IO 在它返回后
     // 才激活，从而保证同一连接的 message callback 不会抢先或并发进入。
@@ -341,12 +346,12 @@ void Server::on_new_connection(SocketPtr client) {
             _connect_cb(conn);
         }
         catch (const std::exception& error) {
-            GST_LOG_ERROR("connect callback threw fd=%d: %s", client_fd, error.what());
+            GST_LOG_ERROR_NAME(_config.logger_name, "connect callback threw fd=%d: %s", client_fd, error.what());
             conn->handle_close({CloseCode::callback_error, 0, error.what()});
             return;
         }
         catch (...) {
-            GST_LOG_ERROR("connect callback threw fd=%d: unknown exception", client_fd);
+            GST_LOG_ERROR_NAME(_config.logger_name, "connect callback threw fd=%d: unknown exception", client_fd);
             conn->handle_close({
                 CloseCode::callback_error,
                 0,
@@ -361,7 +366,7 @@ void Server::on_new_connection(SocketPtr client) {
     }
 
     if (!conn->start()) {
-        GST_LOG_ERROR("failed add %d callback", client->fd());
+        GST_LOG_ERROR_NAME(_config.logger_name, "failed add %d callback", client->fd());
         std::lock_guard<std::mutex> lock(_conn_mutex);
         auto it = _connections.find(client_fd);
         if (it != _connections.end() && it->second == conn) {

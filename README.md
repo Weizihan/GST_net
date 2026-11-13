@@ -173,6 +173,8 @@ TcpClient 的第二个构造参数为总配置 TcpClientConfig；callback_thread
 
 UDP 暂未实现，已删除误导性的 UDP 枚举；后续需求见 TODO.md。
 
+ServerConfig/TcpClientConfig 的 logger_name 默认 gst.net，创建的 Socket、Connection 和内部 Loop 都沿用该名称；应用直接创建的 Loop 默认 gst.event_loop。名称必须非空。库内部只按名称记录，未注册对应 Logger 时 DEBUG/INFO 静默丢弃，WARN 及以上回退广播；已注册但级别被过滤时不回退。广播宏只供最外层应用使用，默认广播体验的后续讨论见 Log 的 TODO。
+
 Server 的内联模式要求 engine_num=1；callback_thread_num=0 且 engine_num>1 时 init 返回 false。IO 按 fd % engine_num 路由：监听 fd 和新连接 fd 可能属于不同 engine，这由库自动决定，与用户是否指定 engine 无关。内联 accept 回调不能同步等待另一条 engine 完成注册，因此多 engine Server 必须启用回调线程池。默认 Server 和默认 TcpClient 均不受此限制影响。
 
 ## 关闭原因与异常边界

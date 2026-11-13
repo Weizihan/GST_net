@@ -93,3 +93,10 @@
 
 - fd 上限诊断测试迁移到 LogType::Console，不保留字符串类型兼容。
 - Net/Log 普通与 ASan/UBSan（含泄漏检测）各 55/55 通过。
+
+## D3：最外层日志名传递
+
+- ServerConfig/TcpClientConfig 的 logger_name 默认 gst.net，传入内部 Loop、Socket 和 Connection；空名称拒绝，避免误用广播路由。
+- 全部内部日志改为按名称记录，新连接 INFO 不再广播给全部应用 Logger。
+- 新增真实收发异常、端口冲突、epoll 创建失败和单独 Loop 的日志隔离测试；故障注入验证 Server/Client 的名称确实传到内部 Loop。
+- Net/Log 普通和 ASan/UBSan（含泄漏检测）各 57/57 通过；首次新测试使用越界 NetType 枚举触发了 UBSan，已改为真实端口冲突，不修改生产枚举或关闭检查。
