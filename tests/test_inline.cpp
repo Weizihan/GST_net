@@ -112,9 +112,11 @@ void reuse_port() {
     require(second.init(config), "reuse_port explicitly permits shared listener");
 }
 
-void concurrent_send() {
+void concurrent_send(std::size_t engines = 1, std::size_t workers = 4) {
     ServerConfig config;
     config.port = 0;
+    config.engine_num = engines;
+    config.callback_thread_num = workers;
     Server server(config);
     server.set_message_callback([](ConnectionPtr connection, std::string message) {
         (void)connection->send(message);
@@ -151,6 +153,25 @@ void concurrent_send() {
     runner.join();
     require(run_result, "concurrent server stop");
 }
+
+void server_modes() {
+    const int before = thread_count();
+    {
+        ServerConfig config;
+        config.port = 0;
+        config.engine_num = 2;
+        config.callback_thread_num = 0;
+        Server rejected(config);
+        require(!rejected.init(), "multi-engine inline Server is rejected before allocating resources");
+        require(thread_count() == before, "rejected Server creates no threads");
+        config.engine_num = 1;
+        require(rejected.init(config), "failed init allows corrected single-engine configuration");
+    }
+    require(threads_retired(before), "corrected Server joins its threads");
+    // 内联 accept 只能使用本 engine；线程池 accept 可以向任意 fd 路由注册。
+    concurrent_send(1, 0);
+    concurrent_send(2, 2);
+}
 }
 
 int main(int argc, char** argv) {
@@ -161,6 +182,8 @@ int main(int argc, char** argv) {
         thread_model(true);
     } else if (std::strcmp(argv[1], "reuse_port") == 0) {
         reuse_port();
+    } else if (std::strcmp(argv[1], "server_modes") == 0) {
+        server_modes();
     } else {
         concurrent_send();
     }

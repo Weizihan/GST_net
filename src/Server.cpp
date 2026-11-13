@@ -94,6 +94,11 @@ bool Server::init_locked() {
     if (!_config.send_queue.valid()) {
         return false;
     }
+    if (_config.callback_thread_num == 0 && _config.engine_num > 1) {
+        ERROR_NAME("gst.net", "Server inline callbacks require engine_num=1; "
+                   "use one engine or enable a callback thread pool");
+        return false;
+    }
 
     rlimit limit{};
     if (::getrlimit(RLIMIT_NOFILE, &limit) != 0) {
