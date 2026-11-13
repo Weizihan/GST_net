@@ -172,16 +172,9 @@ int Socket::send(const char* data, std::size_t len) {
     return ::send(_native_handle.native_fd(), data, len, MSG_NOSIGNAL);
 }
 
-int Socket::recv(std::string& msg) {
+int Socket::recv(char* data, std::size_t len) {
     std::lock_guard<std::mutex> lock(_io_mutex);
-    char buffer[10240];
-    int ret = ::recv(_native_handle.native_fd(), buffer, sizeof(buffer), 0);
-    if (ret > 0) {
-        msg.assign(buffer, static_cast<std::size_t>(ret));
-    } else {
-        msg.clear();
-    }
-    return ret;
+    return ::recv(_native_handle.native_fd(), data, len, 0);
 }
 
 void Socket::close() {

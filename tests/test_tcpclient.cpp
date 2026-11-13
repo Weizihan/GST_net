@@ -33,6 +33,10 @@ int fail_count = 0;
 
 class FailingCodec final : public Codec {
 public:
+    std::size_t max_frame_size() const noexcept override {
+        return 1024;
+    }
+
     Buffer encode(const std::string&) const override {
         throw std::runtime_error("test encode failure");
     }
@@ -44,6 +48,10 @@ public:
 
 class FailingDecodeCodec final : public Codec {
 public:
+    std::size_t max_frame_size() const noexcept override {
+        return 1024;
+    }
+
     Buffer encode(const std::string& message) const override {
         LengthHeaderCodec codec;
         return codec.encode(message);

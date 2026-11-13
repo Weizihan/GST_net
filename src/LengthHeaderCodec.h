@@ -14,6 +14,8 @@ public:
     // max_message_size:单条 body 上限,防对端用伪造的超大长度头把接收缓冲撑爆(OOM DoS)。
     explicit LengthHeaderCodec(uint32_t max_message_size = 16 * 1024 * 1024);
 
+    std::size_t max_frame_size() const noexcept override;
+
     Buffer encode(const std::string& message) const override;
     DecodeResult decode(Buffer& in) const override;
 

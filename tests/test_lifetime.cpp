@@ -78,6 +78,7 @@ class CountingCodec final : public Codec {
 public:
     explicit CountingCodec(std::atomic_bool& destroyed);
     ~CountingCodec() override;
+    std::size_t max_frame_size() const noexcept override;
     Buffer encode(const std::string& message) const override;
     DecodeResult decode(Buffer& buffer) const override;
 private:
@@ -90,6 +91,9 @@ CountingCodec::CountingCodec(std::atomic_bool& destroyed)
 }
 CountingCodec::~CountingCodec() {
     _destroyed = true;
+}
+std::size_t CountingCodec::max_frame_size() const noexcept {
+    return _codec.max_frame_size();
 }
 Buffer CountingCodec::encode(const std::string& message) const {
     return _codec.encode(message);

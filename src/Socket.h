@@ -36,7 +36,7 @@ public:
     bool connect(const std::string& ip, int port);
     SocketPtr new_client();
     int send(const char* data, std::size_t len);
-    int recv(std::string& msg);
+    int recv(char* data, std::size_t len);
     void close();
 
 private:

@@ -12,6 +12,10 @@ LengthHeaderCodec::LengthHeaderCodec(uint32_t max_message_size)
     : _max_size(max_message_size) {
 }
 
+std::size_t LengthHeaderCodec::max_frame_size() const noexcept {
+    return static_cast<std::size_t>(_max_size) + 4;
+}
+
 Buffer LengthHeaderCodec::encode(const std::string& message) const {
     if (message.size() > _max_size) {
         throw std::length_error("message exceeds codec limit");

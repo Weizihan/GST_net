@@ -68,6 +68,8 @@ private:
     using SystemCloseCb = std::function<void(ConnectionPtr)>;
 
     void handle_event(const BASE::IoContext& context);
+    void decode_messages();
+    void handle_peer_eof();
     void handle_close(CloseInfo close_info);
     bool is_closed();
 

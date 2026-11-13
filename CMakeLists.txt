@@ -153,6 +153,14 @@ if (GST_NET_BUILD_TESTS)
         add_test(NAME gst_net.${send_case} COMMAND GST_net_send_tests ${send_case})
         set_tests_properties(gst_net.${send_case} PROPERTIES TIMEOUT 15)
     endforeach()
+    add_executable(GST_net_read_tests tests/test_read.cpp)
+    target_link_libraries(GST_net_read_tests PRIVATE GST::Net)
+    target_link_options(GST_net_read_tests PRIVATE
+        "LINKER:--wrap=recv" "LINKER:--wrap=accept4" "LINKER:--wrap=connect" "LINKER:--wrap=epoll_ctl")
+    foreach(read_case buffer_shrink read_budget stop_during_batch fragmented_frame empty_frame oversized_frame stuck_frame shrink_after_large)
+        add_test(NAME gst_net.${read_case} COMMAND GST_net_read_tests ${read_case})
+        set_tests_properties(gst_net.${read_case} PROPERTIES TIMEOUT 15)
+    endforeach()
 endif()
 
 install(TARGETS GST_net EXPORT GSTNetTargets

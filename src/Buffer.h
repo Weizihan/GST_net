@@ -9,6 +9,7 @@ namespace GST {
 namespace NET {
 
 class Buffer {
+    friend class Connection;
 public:
     explicit Buffer(std::size_t initial_size = 1024);
 
@@ -19,8 +20,12 @@ public:
     void consume(std::size_t n);
 
     std::size_t readable_bytes() const;
+    std::size_t capacity() const;
+    void shrink();
 
 private:
+    char* prepare_write(std::size_t bytes, std::size_t limit);
+    void commit_write(std::size_t bytes);
     std::size_t writable_bytes() const;
     void reset_if_empty();
 

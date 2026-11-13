@@ -53,7 +53,8 @@ Connection::~Connection() = default;
 
 bool Connection::init(SocketPtr socket, BASE::EventLoop* loop, const ConnectionCallbacks* cbs,
                       std::shared_ptr<const Codec> codec, const SendQueueConfig& send_queue_config) {
-    if (!socket || socket->fd() < 0 || !loop || !codec || !send_queue_config.valid()) {
+    if (!socket || socket->fd() < 0 || !loop || !codec || codec->max_frame_size() == 0 ||
+        !send_queue_config.valid()) {
         return false;
     }
     _socket = socket;
@@ -85,9 +86,14 @@ bool Connection::start() {
         _socket->native_handle(),
         BASE::Event_type::READ_EVENT | BASE::Event_type::ERROR_EVENT,
         callback,
-        [socket = _socket] {
+        [socket = _socket, weak] {
             // cancel 只取消执行资格；fd 必须等在途回调和注册一起退休后再关闭。
             socket->close();
+            if (auto connection = weak.lock()) {
+                // 此时已没有读取回调，关闭后保留的 Connection 不再占用大接收缓冲。
+                connection->_recv_buf.consume(connection->_recv_buf.readable_bytes());
+                connection->_recv_buf.shrink();
+            }
         });
     if (!registration.valid()) {
         if (registration.registration_id() == 0) {
@@ -139,7 +145,22 @@ void Connection::handle_event(const BASE::IoContext& context) {
     }
     if (!is_closed() && BASE::has_event(context.event_type, BASE::Event_type::ERROR_EVENT)) {
         const int error_code = _socket ? _socket->socket_error() : 0;
-        handle_close(make_io_close_info("socket error event", error_code));
+        if (error_code != 0) {
+            handle_close(make_io_close_info("socket error event", error_code));
+        } else if (!BASE::has_event(context.event_type, BASE::Event_type::READ_EVENT) &&
+                   !BASE::has_event(context.event_type, BASE::Event_type::WRITE_EVENT)) {
+            // HUP 不等于 SO_ERROR；带预算读取时，必须让 recv 读完剩余数据并观察 EOF。
+            bool peer_eof = false;
+            {
+                std::lock_guard<std::mutex> lock(_send_mutex);
+                peer_eof = _peer_eof;
+            }
+            if (peer_eof) {
+                handle_write();
+            } else {
+                handle_read();
+            }
+        }
     }
 }
 
@@ -329,44 +350,67 @@ void Connection::handle_write() {
 }
 
 void Connection::handle_read() {
-    std::string data;
-    int n = _socket->recv(data);
-    int saved_errno = errno;   // recv 后立刻存,后面任何 libc 调用(WARN 也算)都会改写 errno
-
-    if (n < 0) {
-        if (saved_errno == EAGAIN || saved_errno == EWOULDBLOCK) {
-            return; // 内核接收缓冲暂时空了，不是错误；LT 模式会等待下次事件。
+    constexpr std::size_t read_budget = 256 * 1024;
+    const std::size_t frame_limit = _codec->max_frame_size();
+    std::size_t received = 0;
+    while (received < read_budget && !is_closed() && _io_registration->valid()) {
+        const std::size_t buffered = _recv_buf.readable_bytes();
+        if (buffered >= frame_limit) {
+            handle_close({CloseCode::protocol_error, 0, "incoming data exceeds codec frame limit"});
+            return;
         }
-        WARN("recv error fd=%d: %s", _socket->fd(), std::strerror(saved_errno));
-        handle_close(make_io_close_info("socket read failed", saved_errno));
-        return;         // 关闭后对象可能立即析构，本路径到此为止。
+        const std::size_t amount = std::min({std::size_t{64 * 1024}, read_budget - received,
+                                            frame_limit - buffered});
+        char* destination = _recv_buf.prepare_write(amount, frame_limit);
+        const int n = _socket->recv(destination, amount);
+        const int error_code = errno;
+        if (n < 0) {
+            if (error_code == EINTR) {
+                continue;
+            }
+            if (error_code == EAGAIN || error_code == EWOULDBLOCK) {
+                _recv_buf.shrink();
+                return;
+            }
+            handle_close(make_io_close_info("socket read failed", error_code));
+            return;
+        }
+        if (n == 0) {
+            _recv_buf.shrink();
+            handle_peer_eof();
+            return;
+        }
+        _recv_buf.commit_write(static_cast<std::size_t>(n));
+        received += static_cast<std::size_t>(n);
+        decode_messages();
     }
+    _recv_buf.shrink();
+}
 
-    if (n == 0) {
-        // 对端关了写方向(EOF),但它可能还在等我把没发完的发完
-        bool has_pending_send = false;
-        {
-            std::lock_guard<std::mutex> lock(_send_mutex);
-            _peer_eof = true;
-            has_pending_send = !_pending_send.empty();
-            _close_after_write = has_pending_send;
+void Connection::handle_peer_eof() {
+    // 对端结束写方向后，仍可能在等待本端把积压数据发完。
+    bool has_pending_send = false;
+    {
+        std::lock_guard<std::mutex> lock(_send_mutex);
+        if (_closed) {
+            return;
         }
-        if (!has_pending_send) {
-            handle_close({CloseCode::peer_closed, 0, "peer closed connection"});
-            return;         // 关闭后不再访问成员。
-        }
-        // 还有没发完的:摘掉读关注(否则 LT 下 recv 会一直返 0、CPU 空转),记下"发完就关",
-        // 剩下交给已在转的 handle_write —— drain 到 0 时它来收尾
-        if (!_event_loop->update_io(
-                *_io_registration,
-                BASE::Event_type::WRITE_EVENT | BASE::Event_type::ERROR_EVENT)) {
-            handle_close(make_io_close_info("failed to drain socket after peer close", 0));
-        }
+        _peer_eof = true;
+        has_pending_send = !_pending_send.empty();
+        _close_after_write = has_pending_send;
+    }
+    if (!has_pending_send) {
+        handle_close({CloseCode::peer_closed, 0, "peer closed connection"});
         return;
     }
+    // 摘掉 READ，避免 EOF 持续可读；剩余数据由 WRITE 回调排空。
+    if (!_io_registration->update(BASE::Event_type::WRITE_EVENT | BASE::Event_type::ERROR_EVENT)) {
+        handle_close(make_io_close_info("failed to drain socket after peer close", 0));
+    }
+}
 
-    _recv_buf.write(data);
-    while (true) {
+void Connection::decode_messages() {
+    while (_io_registration->valid()) {
         MessageCb message_cb = _cbs_ptr ? _cbs_ptr->message_snapshot() : MessageCb{};
         if (!message_cb) {
             return;
