@@ -3,7 +3,7 @@
 #include <string>
 #include <cstddef>
 
-#include "Buffer.h"
+#include <gst/net/Buffer.h>
 
 namespace GST {
 namespace NET {

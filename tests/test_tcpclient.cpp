@@ -1,7 +1,7 @@
-#include "CloseInfo.h"
-#include "LengthHeaderCodec.h"
-#include "Server.h"
-#include "TcpClient.h"
+#include <gst/net/CloseInfo.h>
+#include <gst/net/LengthHeaderCodec.h>
+#include <gst/net/Server.h>
+#include <gst/net/TcpClient.h>
 
 #include <arpa/inet.h>
 #include <cerrno>

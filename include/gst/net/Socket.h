@@ -4,7 +4,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include "NativeHandle.h"
+#include <gst/event_loop/NativeHandle.h>
 
 namespace GST {
 namespace NET {

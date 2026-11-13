@@ -1,5 +1,5 @@
-#include "GstLog.h"
-#include "Server.h"
+#include <gst/log/GstLog.h>
+#include <gst/net/Server.h>
 
 #include <atomic>
 #include <cerrno>

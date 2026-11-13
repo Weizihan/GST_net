@@ -1,7 +1,7 @@
-#include "LengthHeaderCodec.h"
-#include "Server.h"
-#include "Socket.h"
-#include "TcpClient.h"
+#include <gst/net/LengthHeaderCodec.h>
+#include <gst/net/Server.h>
+#include <gst/net/Socket.h>
+#include <gst/net/TcpClient.h>
 
 #include <chrono>
 #include <condition_variable>

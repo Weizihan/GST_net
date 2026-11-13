@@ -1,4 +1,4 @@
-#include "Buffer.h"
+#include <gst/net/Buffer.h>
 
 #include <algorithm>
 #include <cstring>

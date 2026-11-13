@@ -100,3 +100,10 @@
 - 全部内部日志改为按名称记录，新连接 INFO 不再广播给全部应用 Logger。
 - 新增真实收发异常、端口冲突、epoll 创建失败和单独 Loop 的日志隔离测试；故障注入验证 Server/Client 的名称确实传到内部 Loop。
 - Net/Log 普通和 ASan/UBSan（含泄漏检测）各 57/57 通过；首次新测试使用越界 NetType 枚举触发了 UBSan，已改为真实端口冲突，不修改生产枚举或关闭检查。
+
+## D5：命名空间 include 与依赖复用
+
+- 公开头文件移动到 include/gst/net，内部 Runtime 留在 src，不再公开源码 include 路径。
+- 独立及子工程默认关闭测试/示例，未修改最外层提前配置的依赖目标。
+- 新增 A/B 依赖工程，三库各重复加入一次仍正常构建运行；检查默认开关、Loop 无测试钩子、公开 include 不泄露 src。
+- Net/Log 普通及 ASan/UBSan 各 60/60 通过；新项目开始前检查与考核写入 docs/before-next-project.md。

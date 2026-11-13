@@ -98,13 +98,13 @@ find_package(GSTNet CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE GST::Net)
 ```
 
-可用的构建开关包括 `GST_NET_BUILD_EXAMPLES`、`GST_NET_BUILD_TESTS` 和 `GST_NET_STRICT_WARNINGS`；作为子工程引入时，示例和测试默认关闭。
+可用的构建开关包括 GST_NET_BUILD_EXAMPLES、GST_NET_BUILD_TESTS 和 GST_NET_STRICT_WARNINGS；独立或作为子工程构建时，示例和测试均默认关闭。公开头文件统一位于 include/gst/net，源码构建和安装后的 include 写法一致，不公开 src。
 
 ## 快速开始
 
 ```cpp
-#include "src/CloseInfo.h"
-#include "src/Server.h"
+#include <gst/net/CloseInfo.h>
+#include <gst/net/Server.h>
 
 int main() {
     GST::NET::ServerConfig config;

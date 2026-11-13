@@ -1,9 +1,9 @@
-#include "Connection.h"
+#include <gst/net/Connection.h>
 
-#include "Codec.h"
-#include "EventLoop.h"
-#include "GstLog.h"
-#include "IoRegistration.h"
+#include <gst/net/Codec.h>
+#include <gst/event_loop/EventLoop.h>
+#include <gst/log/GstLog.h>
+#include <gst/event_loop/IoRegistration.h>
 
 #include <cerrno>
 #include <algorithm>

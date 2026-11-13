@@ -5,8 +5,8 @@
 #include <mutex>
 #include <string>
 
-#include "Connection.h"
-#include "SendQueueConfig.h"
+#include <gst/net/Connection.h>
+#include <gst/net/SendQueueConfig.h>
 
 namespace GST {
 namespace NET {

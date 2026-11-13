@@ -1,4 +1,4 @@
-#include "Codec.h"
+#include <gst/net/Codec.h>
 
 namespace GST {
 namespace NET {

@@ -1,4 +1,4 @@
-#include "SendResult.h"
+#include <gst/net/SendResult.h>
 
 namespace GST {
 namespace NET {

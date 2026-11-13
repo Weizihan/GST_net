@@ -1,5 +1,5 @@
-#include "src/CloseInfo.h"
-#include "src/Server.h"
+#include <gst/net/CloseInfo.h>
+#include <gst/net/Server.h>
 
 #include <iostream>
 #include <string>

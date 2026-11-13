@@ -7,11 +7,11 @@
 #include <mutex>
 #include <string>
 
-#include "Buffer.h"
-#include "CloseInfo.h"
-#include "SendQueueConfig.h"
-#include "SendResult.h"
-#include "Socket.h"
+#include <gst/net/Buffer.h>
+#include <gst/net/CloseInfo.h>
+#include <gst/net/SendQueueConfig.h>
+#include <gst/net/SendResult.h>
+#include <gst/net/Socket.h>
 
 namespace GST {
 namespace BASE {

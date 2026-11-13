@@ -1,6 +1,6 @@
-#include "LengthHeaderCodec.h"
-#include "Server.h"
-#include "TcpClient.h"
+#include <gst/net/LengthHeaderCodec.h>
+#include <gst/net/Server.h>
+#include <gst/net/TcpClient.h>
 
 #include <atomic>
 #include <chrono>

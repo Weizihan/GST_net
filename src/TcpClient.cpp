@@ -1,10 +1,10 @@
-#include "TcpClient.h"
+#include <gst/net/TcpClient.h>
 
-#include "CloseInfo.h"
-#include "Codec.h"
-#include "EventLoop.h"
+#include <gst/net/CloseInfo.h>
+#include <gst/net/Codec.h>
+#include <gst/event_loop/EventLoop.h>
 #include "EventLoopRuntime.h"
-#include "GstLog.h"
+#include <gst/log/GstLog.h>
 
 #include <cstdio>
 #include <exception>

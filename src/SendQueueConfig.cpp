@@ -1,4 +1,4 @@
-#include "SendQueueConfig.h"
+#include <gst/net/SendQueueConfig.h>
 
 namespace GST {
 namespace NET {

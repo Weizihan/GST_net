@@ -1,6 +1,6 @@
-#include "Socket.h"
+#include <gst/net/Socket.h>
 
-#include "GstLog.h"
+#include <gst/log/GstLog.h>
 
 #include <arpa/inet.h>
 #include <cerrno>

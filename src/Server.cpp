@@ -1,12 +1,12 @@
-#include "Server.h"
+#include <gst/net/Server.h>
 
-#include "CloseInfo.h"
-#include "EventLoop.h"
+#include <gst/net/CloseInfo.h>
+#include <gst/event_loop/EventLoop.h>
 #include "EventLoopRuntime.h"
-#include "GstLog.h"
-#include "IoRegistration.h"
-#include "LengthHeaderCodec.h"
-#include "NativeHandle.h"
+#include <gst/log/GstLog.h>
+#include <gst/event_loop/IoRegistration.h>
+#include <gst/net/LengthHeaderCodec.h>
+#include <gst/event_loop/NativeHandle.h>
 
 #include <algorithm>
 #include <cerrno>

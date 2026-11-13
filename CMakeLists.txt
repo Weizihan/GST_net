@@ -20,16 +20,13 @@ include(CMakePackageConfigHelpers)
 if (CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
     set(GST_NET_STANDALONE ON)
     set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-    include(CTest)
-    set(GST_NET_BUILD_TESTS_DEFAULT ${BUILD_TESTING})
 else()
     set(GST_NET_STANDALONE OFF)
-    set(GST_NET_BUILD_TESTS_DEFAULT OFF)
 endif()
 
 option(GST_NET_STRICT_WARNINGS "Treat GST_net compiler warnings as errors" OFF)
-option(GST_NET_BUILD_EXAMPLES "Build GST_net examples" ${GST_NET_STANDALONE})
-option(GST_NET_BUILD_TESTS "Build GST_net tests" ${GST_NET_BUILD_TESTS_DEFAULT})
+option(GST_NET_BUILD_EXAMPLES "Build GST_net examples" OFF)
+option(GST_NET_BUILD_TESTS "Build GST_net tests" OFF)
 
 if (NOT DEFINED GST_LOG_DIR)
     set(GST_LOG_DIR "" CACHE PATH "Optional path to the GST-Log source tree")
@@ -86,8 +83,10 @@ set_target_properties(GST_net PROPERTIES EXPORT_NAME Net)
 
 target_include_directories(GST_net
     PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 target_compile_features(GST_net PUBLIC cxx_std_17)
 target_link_libraries(GST_net
@@ -112,6 +111,14 @@ endif()
 
 if (GST_NET_BUILD_TESTS)
     enable_testing()
+    if(GST_LOG_DIR AND GST_EVENTLOOP_DIR)
+        add_test(NAME gst_net.packaging COMMAND ${CMAKE_COMMAND}
+            "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}" "-DBINARY=${CMAKE_CURRENT_BINARY_DIR}"
+            "-DLOOP=${GST_EVENTLOOP_DIR}" "-DLOG=${GST_LOG_DIR}" "-DCONFIG=$<CONFIG>"
+            "-DCOMPILER=${CMAKE_CXX_COMPILER}" "-DFLAGS=${CMAKE_CXX_FLAGS}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/Packaging_test.cmake")
+        set_tests_properties(gst_net.packaging PROPERTIES TIMEOUT 120)
+    endif()
     add_executable(GST_net_tests tests/test_tcpclient.cpp)
     target_link_libraries(GST_net_tests PRIVATE GST::Net)
     add_test(NAME gst_net.integration COMMAND GST_net_tests)
@@ -178,19 +185,7 @@ install(TARGETS GST_net EXPORT GSTNetTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 )
-install(FILES
-    src/Buffer.h
-    src/CloseInfo.h
-    src/Codec.h
-    src/Connection.h
-    src/LengthHeaderCodec.h
-    src/SendQueueConfig.h
-    src/SendResult.h
-    src/Server.h
-    src/Socket.h
-    src/TcpClient.h
-    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
-)
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(EXPORT GSTNetTargets
     NAMESPACE GST::
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/GSTNet

@@ -9,9 +9,9 @@
 #include <thread>
 #include <unordered_map>
 
-#include "Connection.h"
-#include "SendQueueConfig.h"
-#include "Socket.h"
+#include <gst/net/Connection.h>
+#include <gst/net/SendQueueConfig.h>
+#include <gst/net/Socket.h>
 
 namespace GST {
 namespace BASE {

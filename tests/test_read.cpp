@@ -1,8 +1,8 @@
-#include "Buffer.h"
-#include "Codec.h"
-#include "LengthHeaderCodec.h"
-#include "Server.h"
-#include "TcpClient.h"
+#include <gst/net/Buffer.h>
+#include <gst/net/Codec.h>
+#include <gst/net/LengthHeaderCodec.h>
+#include <gst/net/Server.h>
+#include <gst/net/TcpClient.h>
 
 #include <algorithm>
 #include <atomic>

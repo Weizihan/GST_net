@@ -1,9 +1,9 @@
-#include "EventLoop.h"
-#include "GstLog.h"
-#include "LengthHeaderCodec.h"
-#include "NativeHandle.h"
-#include "Server.h"
-#include "TcpClient.h"
+#include <gst/event_loop/EventLoop.h>
+#include <gst/log/GstLog.h>
+#include <gst/net/LengthHeaderCodec.h>
+#include <gst/event_loop/NativeHandle.h>
+#include <gst/net/Server.h>
+#include <gst/net/TcpClient.h>
 
 #include <chrono>
 #include <atomic>
