@@ -134,7 +134,7 @@ Capture::Capture() {
     ::close(descriptors[1]);
     GST::LOG::LogConfig log;
     log._logger_name = "gst.net";
-    log._log_type = "console";
+    log._log_type = GST::LOG::LogType::Console;
     log._log_level = GST::LOG::LOG_LEVEL::LEVEL_INFO;
     log._log_format = "[%L] %S";
     require(GST::LOG::get_Instance()->init(log), "named logger init");
