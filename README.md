@@ -159,6 +159,8 @@ if (!server.init(config)) {
 
 连接已激活、队列为空时，在发送锁内尝试一次非阻塞直写；部分写/EAGAIN 时把剩余数据入队，已有积压时新帧只能排到队尾。WRITE 只在首次需要排队时开启，排空后关闭。connect callback 阶段尚未激活 IO，仍只排队，待 callback 返回后启动 IO。队列上限在任何直写前检查，queue_full 不会留下已发送的半帧。
 
+一次可写回调可以连续发送多帧，实际写入最多 256 KiB；预算耗尽或 EAGAIN 后交回 engine，剩余数据保留 WRITE 关注。EINTR 重试，不计入已写字节。
+
 code 区分连接关闭、连接正在停止、消息过大、队列已满和编码失败。IO 错误或关闭不代表对端完全没有收到之前的数据；需要重试去重或可靠确认时应由应用协议提供消息 ID/ACK。
 
 `ServerConfig::send_queue` 和 `TcpClientConfig::send_queue` 控制每个连接的队列上限，默认最多积压 4096 条消息和 64 MiB 尚未写入 Socket 的编码数据。超过任意一项时，本次发送返回 `SendCode::queue_full`；库不会自动丢弃旧消息或关闭连接，由上层决定如何处理慢客户端。

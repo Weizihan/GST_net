@@ -6,6 +6,7 @@
 #include "IoRegistration.h"
 
 #include <cerrno>
+#include <algorithm>
 #include <cstring>
 #include <exception>
 #include <optional>
@@ -271,13 +272,16 @@ void Connection::handle_write() {
             return;
         }
 
-        if (!_pending_send.empty()) {
+        constexpr std::size_t write_budget = 256 * 1024;
+        std::size_t written = 0;
+        while (!_pending_send.empty() && written < write_budget) {
             Buffer& frame = _pending_send.front();
             const std::string_view view = frame.peek();
-            const int n = _socket->send(view.data(), view.size());
+            const int n = _socket->send(view.data(), std::min(view.size(), write_budget - written));
             const int saved_errno = errno;
             if (n > 0) {
                 const std::size_t sent = static_cast<std::size_t>(n);
+                written += sent;
                 frame.consume(sent);
                 _queued_bytes -= sent;
                 if (frame.readable_bytes() == 0) {
@@ -286,9 +290,17 @@ void Connection::handle_write() {
             }
             else if (n == 0) {
                 close_info = make_io_close_info("socket write returned zero", 0);
+                break;
             }
-            else if (saved_errno != EAGAIN && saved_errno != EWOULDBLOCK) {
+            else if (saved_errno == EINTR) {
+                continue;
+            }
+            else if (saved_errno == EAGAIN || saved_errno == EWOULDBLOCK) {
+                break;
+            }
+            else {
                 close_info = make_io_close_info("socket write failed", saved_errno);
+                break;
             }
         }
 

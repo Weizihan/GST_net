@@ -27,11 +27,26 @@ std::atomic_int send_mode{0};
 std::atomic_int send_calls{0};
 std::atomic_int write_enables{0};
 std::atomic_bool write_interest{false};
+std::atomic_bool mock_success{false};
+std::atomic_bool interrupt_once{false};
+std::atomic_size_t mocked_bytes{0};
+std::atomic_size_t batch_bytes{0};
+std::atomic_size_t max_batch_bytes{0};
+std::atomic_int write_batches{0};
 
 void require(bool condition, const char* message) {
     if (!condition) {
         std::fprintf(stderr, "FAIL: %s\n", message);
         std::abort();
+    }
+}
+void record_write_batch() {
+    const std::size_t bytes = batch_bytes.exchange(0);
+    if (bytes != 0) {
+        ++write_batches;
+    }
+    std::size_t previous = max_batch_bytes.load();
+    while (previous < bytes && !max_batch_bytes.compare_exchange_weak(previous, bytes)) {
     }
 }
 }
@@ -50,6 +65,18 @@ extern "C" ssize_t __wrap_send(int fd, const void* data, std::size_t size, int f
         if (mode == 2) {
             size = std::min<std::size_t>(size, 2);
         }
+        if (interrupt_once.exchange(false)) {
+            errno = EINTR;
+            return -1;
+        }
+        const ssize_t result = mock_success ? static_cast<ssize_t>(size) : __real_send(fd, data, size, flags);
+        if (result > 0) {
+            batch_bytes += static_cast<std::size_t>(result);
+            if (mock_success) {
+                mocked_bytes += static_cast<std::size_t>(result);
+            }
+        }
+        return result;
     }
     return __real_send(fd, data, size, flags);
 }
@@ -68,6 +95,9 @@ extern "C" int __wrap_epoll_ctl(int epoll, int operation, int fd, epoll_event* e
         if (!write_interest.exchange(enabled) && enabled) {
             ++write_enables;
         }
+    }
+    if (fd == server_fd && (operation == EPOLL_CTL_MOD || operation == EPOLL_CTL_DEL) && result == 0) {
+        record_write_batch();
     }
     return result;
 }
@@ -136,7 +166,15 @@ int main(int argc, char** argv) {
     std::condition_variable condition;
     bool callback_done = false;
     server.set_message_callback([&](ConnectionPtr connection, std::string) {
-        if (which == "limit_before_write") {
+        if (which == "write_budget") {
+            // 首次 EAGAIN 后确定性排队 1 MiB；模拟后续写成功，独立验证批次预算。
+            send_mode = 1;
+            mock_success = true;
+            interrupt_once = true;
+            for (int frame = 0; frame < 256; ++frame) {
+                require(connection->send(std::string(4092, 'B')).accepted(), "budget frame queued");
+            }
+        } else if (which == "limit_before_write") {
             require(connection->send(std::string(64, 'X')).code == SendCode::queue_full,
                     "byte limit rejects before direct write");
             connection->close();
@@ -174,7 +212,13 @@ int main(int argc, char** argv) {
         run_result = server.run();
     });
     const int client = connect_raw(server.port());
-    if (which == "limit_before_write") {
+    if (which == "write_budget") {
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        while (mocked_bytes != 1024 * 1024 && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        require(mocked_bytes == 1024 * 1024, "all queued budget bytes written");
+    } else if (which == "limit_before_write") {
         char byte;
         require(::recv(client, &byte, 1, 0) == 0, "rejected frame writes no prefix");
     } else {
@@ -204,6 +248,7 @@ int main(int argc, char** argv) {
     }
     server.stop();
     runner.join();
+    record_write_batch();
     ::close(client);
     require(run_result, "send server stopped");
     if (which == "direct_send") {
@@ -212,6 +257,11 @@ int main(int argc, char** argv) {
         require(send_calls == 0 && write_enables == 0, "queue_full has no IO side effects");
     } else {
         require(write_enables == 1, "pending frames share one WRITE enable");
+    }
+    if (which == "write_budget") {
+        require(max_batch_bytes == 256 * 1024 && write_batches == 4,
+                "one MiB drains in exactly four 256 KiB callbacks, retrying EINTR");
+        std::printf("write budget: batches=%d, largest=%zu bytes\n", write_batches.load(), max_batch_bytes.load());
     }
     std::printf("%s: send calls=%d, WRITE enables=%d\n", which.c_str(), send_calls.load(), write_enables.load());
 }
