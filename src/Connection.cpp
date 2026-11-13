@@ -51,14 +51,14 @@ Connection::Connection() = default;
 Connection::~Connection() = default;
 
 bool Connection::init(SocketPtr socket, BASE::EventLoop* loop, const ConnectionCallbacks* cbs,
-                      Codec* codec, const SendQueueConfig& send_queue_config) {
+                      std::shared_ptr<const Codec> codec, const SendQueueConfig& send_queue_config) {
     if (!socket || socket->fd() < 0 || !loop || !codec || !send_queue_config.valid()) {
         return false;
     }
     _socket = socket;
     _cbs_ptr = cbs;
     _event_loop = loop;
-    _codec = codec;
+    _codec = std::move(codec);
     _send_queue_config = send_queue_config;
     return true;
 }
@@ -69,6 +69,8 @@ bool Connection::start() {
         if (!_socket || !_event_loop || _io_registration || _closed) {
             return false;
         }
+        // 空凭证标记注册正在建立；并发 close 不得抢先关闭即将借给 Loop 的 fd。
+        _io_registration = std::make_unique<BASE::IoRegistration>();
     }
 
     std::weak_ptr<Connection> weak = weak_from_this();
@@ -81,31 +83,35 @@ bool Connection::start() {
     BASE::IoRegistration registration = _event_loop->watch_io(
         _socket->native_handle(),
         BASE::Event_type::READ_EVENT | BASE::Event_type::ERROR_EVENT,
-        callback);
+        callback,
+        [socket = _socket] {
+            // cancel 只取消执行资格；fd 必须等在途回调和注册一起退休后再关闭。
+            socket->close();
+        });
     if (!registration.valid()) {
+        if (registration.registration_id() == 0) {
+            _socket->close();
+        }
         handle_close(make_io_close_info("failed to watch socket", 0));
         return false;
     }
 
-    bool activation_succeeded = true;
+    bool closed = false;
+    bool enable_write = false;
     {
         std::lock_guard<std::mutex> lock(_send_mutex);
-        if (_closed) {
-            _event_loop->remove(registration);
-            return false;
-        }
-
-        _io_registration = std::make_unique<BASE::IoRegistration>(std::move(registration));
-        if (!_pending_send.empty()) {
-            activation_succeeded = _event_loop->update_io(
-                *_io_registration,
-                BASE::Event_type::READ_EVENT |
-                    BASE::Event_type::WRITE_EVENT |
-                    BASE::Event_type::ERROR_EVENT);
+        closed = _closed;
+        if (!closed) {
+            *_io_registration = registration;
+            enable_write = !_pending_send.empty();
         }
     }
-
-    if (!activation_succeeded) {
+    if (closed) {
+        registration.cancel();
+        return false;
+    }
+    if (enable_write && !registration.update(BASE::Event_type::READ_EVENT |
+            BASE::Event_type::WRITE_EVENT | BASE::Event_type::ERROR_EVENT)) {
         handle_close(make_io_close_info("failed to enable socket writing", 0));
         return false;
     }
@@ -136,7 +142,7 @@ void Connection::handle_event(const BASE::IoContext& context) {
 }
 
 SendResult Connection::send(const std::string& data) {
-    Codec* codec = nullptr;
+    std::shared_ptr<const Codec> codec;
     {
         std::lock_guard<std::mutex> lock(_send_mutex);
         if (_closed || !_event_loop) {
@@ -379,6 +385,8 @@ void Connection::handle_read() {
 }
 
 void Connection::handle_close(CloseInfo close_info) {
+    BASE::IoRegistration registration;
+    SocketPtr unwatched_socket;
     {
         std::lock_guard<std::mutex> lock(_send_mutex);
         if (_closed) {
@@ -387,12 +395,17 @@ void Connection::handle_close(CloseInfo close_info) {
         _closed = true;
         _pending_send.clear();
         _queued_bytes = 0;
-        if (_event_loop && _io_registration && _io_registration->valid()) {
-            _event_loop->remove(*_io_registration);
+        if (_io_registration) {
+            registration = *_io_registration;
+        } else {
+            unwatched_socket = _socket;
         }
-        if (_socket) {
-            _socket->close();
-        }
+    }
+
+    // 等待 owner 时不持有发送锁，内联回调也可能需要这把锁。
+    registration.cancel();
+    if (unwatched_socket) {
+        unwatched_socket->close();
     }
 
     if (_sys_close_cb) {

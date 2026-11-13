@@ -42,12 +42,11 @@ public:
     void set_close_callback(CloseCb cb);
 
 private:
-    std::unique_ptr<Codec> _codec;
+    std::shared_ptr<const Codec> _codec;
     SendQueueConfig _send_queue_config;
     std::mutex _callback_mutex;
     CloseCb _close_cb;
     ConnectionCallbacks _cbs;
-    bool _active_close = false;
 
     std::mutex _connect_mutex;
     std::mutex _conn_mutex;

@@ -187,6 +187,14 @@ python3 test_server.py
 - message callback 或 Codec 解码异常只关闭当前连接；close callback 异常会被捕获，不会中断 EventLoop callback worker。
 - 网络被动关闭（FIN、RST、不可恢复的收发错误或非法协议帧）产生的 close callback 在 EventLoop callback worker 上执行。
 - `Server::stop()` 主动关闭剩余连接时，close callback 在 `Server::run()` 所在线程执行；同一 Connection 最多通知一次。
-- Connection 关闭时立即注销 IO 并关闭 Socket fd。外部保留的 `ConnectionPtr` 仍可安全持有，但 `send()` 返回 `SendCode::connection_closed`。
+- Connection 关闭时取消 IO，fd 在最后一份在途回调退休后才关闭。外部保留的 `ConnectionPtr` 仍可安全持有，但 `send()` 返回 `SendCode::connection_closed`。
+
+## 析构与完成屏障
+
+Server/TcpClient 析构时先停止自己的 Loop，等待内部回调退出，再关闭剩余连接、释放回调表和 Codec。因此正常的 client.reset() 可以与内部收发并发，用户不需要猜测后台是否还有回调。
+
+不能在对象自己的回调中析构它；库会打印错误并 terminate，应改用 close()/stop()，回到外部线程后再析构。在另一个独立 TcpClient 的回调中析构本对象是合法的，但不得让两边的回调互相等待。
+
+用户必须协调外部线程对同一对象的方法调用与析构；库不保证“外部仍调用 send/connect，而另一个外部线程同时析构”的用法。Server 的 run 线程可以由外部析构唤醒并完成收尾，调用者仍应 join 自己创建的线程。Server 停止时的 close callback 在 run 线程执行，同样不能在其中析构本 Server。
 
 `test_server.py` 仍可用于裸 Socket 协议和边界场景验证，需要先启动 `./output/main`。

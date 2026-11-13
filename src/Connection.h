@@ -53,7 +53,7 @@ public:
     ~Connection();
 
     bool init(SocketPtr socket, BASE::EventLoop* loop, const ConnectionCallbacks* cbs,
-              Codec* codec, const SendQueueConfig& send_queue_config);
+              std::shared_ptr<const Codec> codec, const SendQueueConfig& send_queue_config);
     bool start();
 
     [[nodiscard]] SendResult send(const std::string& data);
@@ -79,7 +79,7 @@ private:
     SocketPtr _socket;
     Buffer _recv_buf;
     const ConnectionCallbacks* _cbs_ptr = nullptr;
-    Codec* _codec = nullptr; // 所有权归 Server，这里只使用，不持有。
+    std::shared_ptr<const Codec> _codec;
     SystemCloseCb _sys_close_cb;
 
     // send 在调用线程完成编码，再把完整帧提交到 pending 队列；Socket 只由

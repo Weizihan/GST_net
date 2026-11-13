@@ -6,6 +6,8 @@
 #include "EventLoopRuntime.h"
 #include "GstLog.h"
 
+#include <cstdio>
+#include <exception>
 #include <utility>
 
 namespace GST {
@@ -15,23 +17,27 @@ TcpClient::TcpClient(std::unique_ptr<Codec> codec, SendQueueConfig send_queue_co
     : _codec(std::move(codec)),
       _send_queue_config(send_queue_config) {
     _cbs.set_close([this](ConnectionPtr conn, const CloseInfo& close_info) {
-        bool active_close = false;
-        {
-            std::lock_guard<std::mutex> lock(_conn_mutex);
-            active_close = _active_close;
-        }
         CloseCb close_cb;
         {
             std::lock_guard<std::mutex> lock(_callback_mutex);
             close_cb = _close_cb;
         }
-        if (!active_close && close_cb) {
+        if (close_info.code != CloseCode::local_closed && close_cb) {
             close_cb(conn, close_info);
         }
     });
 }
 
 TcpClient::~TcpClient() {
+    if (_runtime && _runtime->loop().in_callback()) {
+        std::fputs("TcpClient cannot be destroyed in its own callback; use close()/stop() instead.\n", stderr);
+        std::terminate();
+    }
+    if (_runtime) {
+        _runtime->stop();
+        _runtime->wait();
+    }
+    // 所有内部回调已结束，此后才允许释放回调表和 Codec。
     close();
     _runtime.reset();
 }
@@ -79,7 +85,7 @@ bool TcpClient::connect(const std::string& ip, int port) {
     }
 
     auto conn = std::make_shared<Connection>();
-    if (!conn->init(socket, &_runtime->loop(), &_cbs, _codec.get(), _send_queue_config)) {
+    if (!conn->init(socket, &_runtime->loop(), &_cbs, _codec, _send_queue_config)) {
         return false;
     }
     conn->set_sys_close_callback([this](ConnectionPtr closed) {
@@ -120,29 +126,16 @@ SendResult TcpClient::send(const std::string& data) {
 }
 
 void TcpClient::close() {
-    std::lock_guard<std::mutex> connect_lock(_connect_mutex);
     ConnectionPtr conn;
     {
+        std::lock_guard<std::mutex> connect_lock(_connect_mutex);
         std::lock_guard<std::mutex> lock(_conn_mutex);
         conn = _conn;
     }
     if (!conn) {
         return;
     }
-    {
-        std::lock_guard<std::mutex> lock(_conn_mutex);
-        if (_conn != conn) {
-            return;
-        }
-        _active_close = true;
-    }
-
     conn->handle_close({CloseCode::local_closed, 0, "client closed connection"});
-
-    {
-        std::lock_guard<std::mutex> lock(_conn_mutex);
-        _active_close = false;
-    }
 }
 
 } // namespace NET

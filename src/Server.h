@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 
 #include "Connection.h"
@@ -63,13 +64,14 @@ private:
     std::mutex _callback_mutex;
     ConnectCb _connect_cb;
     ConnectionCallbacks _shared_cbs;
-    std::unique_ptr<Codec> _codec; // 所有连接共享一份无状态 Codec，后续可以替换为自定义协议。
+    std::shared_ptr<const Codec> _codec;
     std::mutex _conn_mutex;
     std::unordered_map<int, ConnectionPtr> _connections;
     std::mutex _state_mutex;
     std::condition_variable _state_cv;
     bool _initialized = false;
     bool _running = false;
+    std::thread::id _run_thread;
 };
 
 } // namespace NET

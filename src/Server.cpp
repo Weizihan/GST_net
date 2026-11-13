@@ -8,6 +8,7 @@
 #include "LengthHeaderCodec.h"
 
 #include <exception>
+#include <cstdio>
 #include <utility>
 #include <vector>
 
@@ -24,12 +25,25 @@ Server::Server(ServerConfig config)
 }
 
 Server::~Server() {
+    bool own_run_callback = false;
+    {
+        std::lock_guard<std::mutex> lock(_state_mutex);
+        own_run_callback = _running && _run_thread == std::this_thread::get_id();
+    }
+    if (own_run_callback || (_runtime && _runtime->loop().in_callback())) {
+        std::fputs("Server cannot be destroyed in its own callback; use close()/stop() instead.\n", stderr);
+        std::terminate();
+    }
     stop();
     {
         std::unique_lock<std::mutex> lock(_state_mutex);
         _state_cv.wait(lock, [this]() {
             return !_running;
         });
+    }
+    if (_runtime) {
+        _runtime->stop();
+        _runtime->wait();
     }
     if (_listen_registration && _listen_registration->valid()) {
         _listen_registration->cancel();
@@ -111,6 +125,7 @@ bool Server::run() {
             return false;
         }
         _running = true;
+        _run_thread = std::this_thread::get_id();
     }
 
     // init 只准备资源；直到 run 才注册监听，其他 Client 的启动不会提前触发 accept。
@@ -125,7 +140,8 @@ bool Server::run() {
                 WARN("listen socket error fd=%d", _sock_ptr->fd());
             }
         });
-    const bool started = listen_registration.valid();
+    // 首次回调可能已经请求 stop；用稳定 ID 判断注册是否曾被接受，而非当前资格。
+    const bool started = listen_registration.registration_id() != 0;
     _listen_registration = std::make_unique<BASE::IoRegistration>(std::move(listen_registration));
     if (!started) {
         _runtime->stop();
@@ -141,8 +157,9 @@ bool Server::run() {
     {
         std::lock_guard<std::mutex> lock(_state_mutex);
         _running = false;
+        _run_thread = {};
+        _state_cv.notify_all();
     }
-    _state_cv.notify_all();
     return started && completed;
 }
 
@@ -180,7 +197,7 @@ void Server::on_new_connection() {
     }
 
     auto conn = std::make_shared<Connection>();
-    if (!conn->init(client, &_runtime->loop(), &_shared_cbs, _codec.get(), _config.send_queue)) {
+    if (!conn->init(client, &_runtime->loop(), &_shared_cbs, _codec, _config.send_queue)) {
         return;
     }
 
