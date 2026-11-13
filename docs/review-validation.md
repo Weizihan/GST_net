@@ -19,3 +19,13 @@
 - 普通及 ASan/UBSan（包含泄漏检测）各 22/22 个 CTest 通过；原 Net 集成测试仍为 52 条断言。
 - 持续推送析构探针在 ASan/UBSan 下连续 20 轮通过，累计 4000 次 reset，用时 14.89 秒，无 use-after-free；每轮校验实际建立 200 个连接且确有接收消息。
 - 探针改动：保留 200 次连接/2 ms 等待/50 us 回调，增加 Server message callback 以适配后续冻结校验，回收原 detach 的发送线程，避免探针自身引用已析构的 stop。
+
+## B3：accept 与 fd 边界
+
+- backlog 改为 SOMAXCONN，accept4 使用 NONBLOCK/CLOEXEC，每轮预算 64，监听端始终非阻塞以允许循环到 EAGAIN。
+- max_connections 默认 0；自动读取当前 fd 软上限减 64、至少为 1，在 gst.net 记录 INFO。显式越界返回 false，日志包含当前上限及 ulimit/减小配置提示；不调用 setrlimit。
+- 保留一个 /dev/null fd；EMFILE/ENFILE 时空出 fd 接受并丢弃一条连接。重开失败则取消当前监听，由 100 ms Timer 重试并恢复。
+- listener 凭证使用回调参数，不保留跨 run/回调写入的共享指针；暂停期间不关闭监听 fd，整个 Loop 收尾后才关闭。
+- 新增自动值（含低软上限、无限值）、显式边界及溢出、禁止更改限制、连接配额、1000 突发连接、64 预算和两类 fd 故障注入回归。
+- 普通及 ASan/UBSan（包含泄漏检测）各 29/29 个 CTest 通过。
+- 1000 个突发连接：普通 76.528 ms，ASan/UBSan 143.010 ms，最大单轮均为 64；两次重开失败的退避约 201–202 ms，accept 调用仅 4–5 次，没有空转。

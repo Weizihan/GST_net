@@ -197,4 +197,10 @@ Server/TcpClient 析构时先停止自己的 Loop，等待内部回调退出，�
 
 用户必须协调外部线程对同一对象的方法调用与析构；库不保证“外部仍调用 send/connect，而另一个外部线程同时析构”的用法。Server 的 run 线程可以由外部析构唤醒并完成收尾，调用者仍应 join 自己创建的线程。Server 停止时的 close callback 在 run 线程执行，同样不能在其中析构本 Server。
 
+## 连接数与 fd 限制
+
+ServerConfig::max_connections 默认为 0：init 读取 RLIMIT_NOFILE 软上限，减去 64 后作为本 Server 的连接上限，结果至少为 1，并向 gst.net 记录计算结果。显式设置时，连接数加 64 必须不超过当前软上限，否则 init 失败，并提示调整 ulimit -n 或减小配置。库不修改进程的 fd 限制；多个实例和应用自身仍需共同规划 fd 用量。
+
+监听 backlog 使用 SOMAXCONN，每轮最多 accept4 64 个连接；达到连接上限时关闭新接受的 Socket。发生 EMFILE/ENFILE 时用预留 fd 接受并丢弃一条连接；如果无法重新打开预留 fd，暂停监听，通过独立 Timer 每 100 ms 重试，避免 IO 空转。
+
 `test_server.py` 仍可用于裸 Socket 协议和边界场景验证，需要先启动 `./output/main`。

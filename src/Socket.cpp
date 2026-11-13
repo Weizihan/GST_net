@@ -16,7 +16,7 @@ namespace GST {
 namespace NET {
 namespace {
 
-constexpr int default_backlog = 5;
+constexpr int default_backlog = SOMAXCONN;
 
 bool set_nonblocking(int fd) {
     const int flags = ::fcntl(fd, F_GETFL, 0);
@@ -56,7 +56,8 @@ bool Socket::init(SockOption opt) {
         _native_handle->reset();
         return false;
     }
-    if (!opt.is_block && !set_nonblocking(fd())) {
+    // 批量 accept 必须在队列耗尽时返回 EAGAIN，不能等待下一条连接。
+    if (!set_nonblocking(fd())) {
         WARN("set listener nonblocking failed: %s", std::strerror(errno));
         _native_handle->reset();
         return false;
@@ -153,20 +154,12 @@ bool Socket::connect(const std::string& ip, int port) {
 }
 
 SocketPtr Socket::new_client() {
-    if (fd() < 0) {
-        return nullptr;
-    }
-
+    std::lock_guard<std::mutex> lock(_io_mutex);
     sockaddr_in client_addr{};
     socklen_t client_len = sizeof(client_addr);
-    int client_fd = ::accept(fd(), reinterpret_cast<sockaddr*>(&client_addr), &client_len);
+    const int client_fd = ::accept4(_native_handle->native_fd(),
+        reinterpret_cast<sockaddr*>(&client_addr), &client_len, SOCK_NONBLOCK | SOCK_CLOEXEC);
     if (client_fd < 0) {
-        return nullptr;
-    }
-
-    if (!set_nonblocking(client_fd)) {
-        WARN("set accepted socket nonblocking failed: %s", std::strerror(errno));
-        ::close(client_fd);
         return nullptr;
     }
 

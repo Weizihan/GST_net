@@ -129,6 +129,15 @@ if (GST_NET_BUILD_TESTS)
     target_link_libraries(GST_net_destroy_stress PRIVATE GST::Net)
     add_test(NAME gst_net.destroy_stress COMMAND GST_net_destroy_stress)
     set_tests_properties(gst_net.destroy_stress PROPERTIES TIMEOUT 30)
+    add_executable(GST_net_accept_tests tests/test_accept.cpp)
+    target_link_libraries(GST_net_accept_tests PRIVATE GST::Net GST::Log)
+    target_link_options(GST_net_accept_tests PRIVATE
+        "LINKER:--wrap=getrlimit" "LINKER:--wrap=setrlimit" "LINKER:--wrap=accept4"
+        "LINKER:--wrap=open" "LINKER:--wrap=epoll_ctl" "LINKER:--wrap=listen")
+    foreach(accept_case auto_limit explicit_limit infinite_limit burst connection_cap emfile_backoff enfile_backoff)
+        add_test(NAME gst_net.${accept_case} COMMAND GST_net_accept_tests ${accept_case})
+        set_tests_properties(gst_net.${accept_case} PROPERTIES TIMEOUT 15)
+    endforeach()
 endif()
 
 install(TARGETS GST_net EXPORT GSTNetTargets
