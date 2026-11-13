@@ -145,6 +145,14 @@ if (GST_NET_BUILD_TESTS)
         add_test(NAME gst_net.${inline_case} COMMAND GST_net_inline_tests ${inline_case})
         set_tests_properties(gst_net.${inline_case} PROPERTIES TIMEOUT 15)
     endforeach()
+    add_executable(GST_net_send_tests tests/test_send.cpp)
+    target_link_libraries(GST_net_send_tests PRIVATE GST::Net)
+    target_link_options(GST_net_send_tests PRIVATE
+        "LINKER:--wrap=send" "LINKER:--wrap=accept4" "LINKER:--wrap=epoll_ctl")
+    foreach(send_case direct_send queued_eagain partial_order parallel_order limit_before_write)
+        add_test(NAME gst_net.${send_case} COMMAND GST_net_send_tests ${send_case})
+        set_tests_properties(gst_net.${send_case} PROPERTIES TIMEOUT 15)
+    endforeach()
 endif()
 
 install(TARGETS GST_net EXPORT GSTNetTargets

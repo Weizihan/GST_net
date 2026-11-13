@@ -104,6 +104,7 @@ bool Connection::start() {
         if (!closed) {
             *_io_registration = registration;
             enable_write = !_pending_send.empty();
+            _write_enabled = enable_write;
         }
     }
     if (closed) {
@@ -190,19 +191,43 @@ SendResult Connection::send(const std::string& data) {
         return {SendCode::queue_full, "send queue byte limit reached", frame_size};
     }
 
-    _pending_send.push_back(std::move(*frame));
-    _queued_bytes += frame_size;
-    // Server 的 connect callback 执行期间尚未激活 IO。此时 send() 只接受
-    // 已编码的完整帧并排队，start() 会在注册完成后开启 WRITE 关注。
-    if (!_io_registration) {
-        return {SendCode::accepted, {}, frame_size};
-    }
-    if (!_io_registration->valid()) {
-        _queued_bytes -= frame_size;
-        _pending_send.pop_back();
+    const bool active = _io_registration && _io_registration->registration_id() != 0;
+    if (active && !_io_registration->valid()) {
         return {SendCode::connection_stopping, "IO registration is inactive", 0};
     }
+    if (active && _pending_send.empty()) {
+        const auto view = frame->peek();
+        int sent = 0;
+        do {
+            sent = _socket->send(view.data(), view.size());
+        } while (sent < 0 && errno == EINTR);
+        const int error_code = errno;
+        if (sent > 0) {
+            frame->consume(static_cast<std::size_t>(sent));
+            if (frame->readable_bytes() == 0) {
+                return {SendCode::accepted, {}, frame_size};
+            }
+        } else if (sent == 0 || (error_code != EAGAIN && error_code != EWOULDBLOCK)) {
+            const auto info = make_io_close_info("socket direct write failed", sent == 0 ? 0 : error_code);
+            lock.unlock();
+            handle_close(info);
+            return {SendCode::connection_stopping, info.error_msg, 0};
+        }
+    }
 
+    const std::size_t remaining = frame->readable_bytes();
+    _pending_send.push_back(std::move(*frame));
+    _queued_bytes += remaining;
+    // Server 的 connect callback 执行期间尚未激活 IO。此时 send() 只接受
+    // 已编码的完整帧并排队，start() 会在注册完成后开启 WRITE 关注。
+    if (!active) {
+        return {SendCode::accepted, {}, frame_size};
+    }
+    if (_write_enabled) {
+        return {SendCode::accepted, {}, frame_size};
+    }
+
+    _write_enabled = true;
     const BASE::IoRegistration registration = *_io_registration;
     // engine 在内联模式下也会进入发送状态机，不能持锁等待它执行命令。
     lock.unlock();
@@ -275,10 +300,13 @@ void Connection::handle_write() {
                     "peer closed connection"
                 };
             }
-            else if (!_event_loop->update_io(
-                         *_io_registration,
-                         BASE::Event_type::READ_EVENT | BASE::Event_type::ERROR_EVENT)) {
-                close_info = make_io_close_info("failed to disable socket writing", 0);
+            else {
+                _write_enabled = false;
+                // 也清理延迟 enable 产生的空队列 WRITE，不留下永久可写空转。
+                if (!_io_registration->update(
+                        BASE::Event_type::READ_EVENT | BASE::Event_type::ERROR_EVENT)) {
+                    close_info = make_io_close_info("failed to disable socket writing", 0);
+                }
             }
         }
     }
@@ -397,6 +425,7 @@ void Connection::handle_close(CloseInfo close_info) {
         _closed = true;
         _pending_send.clear();
         _queued_bytes = 0;
+        _write_enabled = false;
         if (_io_registration) {
             registration = *_io_registration;
         } else {

@@ -82,14 +82,14 @@ private:
     std::shared_ptr<const Codec> _codec;
     SystemCloseCb _sys_close_cb;
 
-    // send 在调用线程完成编码，再把完整帧提交到 pending 队列；Socket 只由
-    // 当前 Connection 的串行 EventLoop callback 写入。
+    // 调用线程直写与 EventLoop 排队写共用此锁，完整帧绝不相互交错。
     std::mutex _send_mutex;
     std::deque<Buffer> _pending_send;
     SendQueueConfig _send_queue_config;
     std::size_t _queued_bytes{0};
     bool _closed = false;
     bool _peer_eof = false;
+    bool _write_enabled = false;
 
     // 对端已 EOF、但队列还有没发完的数据：等 handle_write 排空后再真正关闭。
     bool _close_after_write = false;

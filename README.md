@@ -10,7 +10,7 @@
 - **明确的执行模型**：Engine owner 线程只管理 epoll 和注册状态；`callback_thread_num` 个 EventLoop 回调线程执行网络回调，同一 Connection 串行、不同 Connection 可并行。
 - **Client 默认内联**：TcpClient 默认仅 2 个内部线程（engine、独立 Timer），IO 及用户网络回调直接在 engine 执行；Server 默认仍为线程池模式。
 - **消息流而非裸字节流**：`send(message)` 即可，库自动加 4 字节大端长度头、自动拆包，用户不碰粘包/半包。
-- **明确的 send 提交结果**：`Connection::send()` 在调用线程完成校验和编码，返回 `SendResult`；`accepted` 只表示编码后的完整帧已进入连接队列，Socket 写入仍由串行 EventLoop callback 异步完成。
+- **明确的 send 提交结果**：`Connection::send()` 在调用线程完成校验和编码，返回 `SendResult`；空队列优先直写，余量排队，accepted 表示本地接纳，不表示对端收到。
 - **有界发送队列**：每个连接同时限制待发送消息数量和剩余字节数；慢客户端达到上限后，新的 `send()` 返回 `queue_full`，不会无限占用服务端内存。
 - **异常按连接隔离**：connect、message、close callback 和 Codec 解码异常都不会越过 Net 边界；出错时只关闭当前连接，其他连接继续工作。
 - **明确的关闭原因**：close callback 通过 `CloseInfo` 区分对端关闭、IO、协议、Codec、callback、业务主动关闭和 Server 停止。
@@ -155,9 +155,11 @@ if (!server.init(config)) {
 
 ## send 结果语义
 
-`Connection::send()` 和 `TcpClient::send()` 返回 `SendResult`。`result.accepted()` 为 `true` 表示消息已经在调用线程完成 Codec 编码，并作为完整帧进入本地发送队列；`frame_bytes` 是该帧编码后的字节数。该结果不表示系统 `send(2)` 已经执行，也不表示对端已经收到或处理消息。
+`Connection::send()` 和 `TcpClient::send()` 返回 `SendResult`。`result.accepted()` 为 true 表示完整帧已被本地发送路径接纳，可能已写入内核，也可能仍有余量排队；frame_bytes 是编码后的完整长度。这不表示对端已经收到或处理消息。
 
-消息未进入队列时，`code` 会区分连接关闭、连接正在停止、消息过大、队列已满和编码失败。
+连接已激活、队列为空时，在发送锁内尝试一次非阻塞直写；部分写/EAGAIN 时把剩余数据入队，已有积压时新帧只能排到队尾。WRITE 只在首次需要排队时开启，排空后关闭。connect callback 阶段尚未激活 IO，仍只排队，待 callback 返回后启动 IO。队列上限在任何直写前检查，queue_full 不会留下已发送的半帧。
+
+code 区分连接关闭、连接正在停止、消息过大、队列已满和编码失败。IO 错误或关闭不代表对端完全没有收到之前的数据；需要重试去重或可靠确认时应由应用协议提供消息 ID/ACK。
 
 `ServerConfig::send_queue` 和 `TcpClientConfig::send_queue` 控制每个连接的队列上限，默认最多积压 4096 条消息和 64 MiB 尚未写入 Socket 的编码数据。超过任意一项时，本次发送返回 `SendCode::queue_full`；库不会自动丢弃旧消息或关闭连接，由上层决定如何处理慢客户端。
 
