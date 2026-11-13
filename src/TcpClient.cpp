@@ -58,15 +58,15 @@ bool TcpClient::set_close_callback(CloseCb cb) {
 bool TcpClient::connect(const std::string& ip, int port) {
     std::unique_lock<std::mutex> connect_lock(_connect_mutex);
     if (!_cbs.message) {
-        ERROR_NAME("gst.net", "TcpClient::connect requires a message callback; set it before connect");
+        GST_LOG_ERROR_NAME("gst.net", "TcpClient::connect requires a message callback; set it before connect");
         return false;
     }
     if (!_codec) {
-        WARN("connect rejected: no codec");
+        GST_LOG_WARN("connect rejected: no codec");
         return false;
     }
     if (!_config.send_queue.valid()) {
-        WARN("connect rejected: invalid send queue limits");
+        GST_LOG_WARN("connect rejected: invalid send queue limits");
         return false;
     }
     {
@@ -117,7 +117,7 @@ bool TcpClient::connect(const std::string& ip, int port) {
         if (_conn == conn) {
             _conn.reset();
         }
-        ERROR("failed to watch client fd=%d", socket->fd());
+        GST_LOG_ERROR("failed to watch client fd=%d", socket->fd());
         return false;
     }
 
