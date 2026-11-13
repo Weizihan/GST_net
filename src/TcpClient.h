@@ -43,15 +43,16 @@ public:
     void close();
 
     // 默认在 engine 线程执行；耗时业务应自行转交执行器或配置回调线程池。
-    void set_message_callback(MessageCb cb);
+    // 首次连接启动后冻结；后续设置返回 false。
+    bool set_message_callback(MessageCb cb);
 
     // 只在被动断线(对端关闭/出错)时触发
-    void set_close_callback(CloseCb cb);
+    bool set_close_callback(CloseCb cb);
 
 private:
     std::shared_ptr<const Codec> _codec;
     TcpClientConfig _config;
-    std::mutex _callback_mutex;
+    bool _callbacks_frozen{false};
     CloseCb _close_cb;
     ConnectionCallbacks _cbs;
 

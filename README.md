@@ -14,7 +14,7 @@
 - **有界发送队列**：每个连接同时限制待发送消息数量和剩余字节数；慢客户端达到上限后，新的 `send()` 返回 `queue_full`，不会无限占用服务端内存。
 - **异常按连接隔离**：connect、message、close callback 和 Codec 解码异常都不会越过 Net 边界；出错时只关闭当前连接，其他连接继续工作。
 - **明确的关闭原因**：close callback 通过 `CloseInfo` 区分对端关闭、IO、协议、Codec、callback、业务主动关闭和 Server 停止。
-- **callback 可热替换**：setter 与 callback 调度可以并发；已经取得快照的旧 callback 会执行完成，替换完成后的下一次调用使用新 callback。
+- **启动前配置 callback**：Server 在 run 前、TcpClient 在 connect 前设置回调；开始工作后冻结，setter 返回 false，不再为每条消息加锁或复制回调。
 - **业务调度由应用决定**：默认用户 callback 在 EventLoop callback worker 执行；耗时业务应由应用显式投递到自己的业务执行器。
 - **非阻塞 I/O 全链路**：所有 fd `O_NONBLOCK`，写不完进发送缓冲 + 按需注册/注销 `EPOLLOUT`。
 - **健壮性**：半关闭（对端 FIN 后发完积压再关）、防伪造超大长度头 OOM、`MSG_NOSIGNAL` 防 SIGPIPE 杀进程、连接关闭时 epoll/回调账本全清理。
@@ -198,7 +198,8 @@ python3 test_server.py
 
 ## Callback 与关闭线程
 
-- connect、message、close callback 都可以在运行期间替换。每次调用前复制一次 callback，执行过程中不持有配置锁。
+- message callback 必须设置，否则 Server::run/TcpClient::connect 返回 false；connect/close callback 可选。校验失败仍可补充配置后重试。
+- setter 返回 bool，冻结前设置成功返回 true；首次启动后永久冻结，运行中或停止/关闭后再设置返回 false，原回调继续生效。手动重连沿用原回调，不增加解冻与热替换机制。
 - message callback 或 Codec 解码异常只关闭当前连接；close callback 异常会被捕获，不会中断 EventLoop callback worker。
 - 网络被动关闭（FIN、RST、不可恢复的收发错误或非法协议帧）产生的 close callback 在 EventLoop callback worker 上执行。
 - `Server::stop()` 主动关闭剩余连接时，close callback 在 `Server::run()` 所在线程执行；同一 Connection 最多通知一次。

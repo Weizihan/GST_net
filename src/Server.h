@@ -50,9 +50,10 @@ public:
     bool run();
     void stop();
 
-    void set_connect_callback(ConnectCb cb);
-    void set_message_callback(MessageCb cb);
-    void set_close_callback(CloseCb cb);
+    // 首次 run 前设置；开始运行后冻结，拒绝修改并返回 false。
+    bool set_connect_callback(ConnectCb cb);
+    bool set_message_callback(MessageCb cb);
+    bool set_close_callback(CloseCb cb);
 
 private:
     bool init_locked();
@@ -68,7 +69,6 @@ private:
     std::shared_ptr<detail::EventLoopRuntime> _runtime;
     std::unique_ptr<BASE::NativeHandle> _reserve_fd;
     std::size_t _max_connections{0};
-    std::mutex _callback_mutex;
     ConnectCb _connect_cb;
     ConnectionCallbacks _shared_cbs;
     std::shared_ptr<const Codec> _codec;
@@ -77,6 +77,7 @@ private:
     std::mutex _state_mutex;
     std::condition_variable _state_cv;
     bool _initialized = false;
+    bool _callbacks_frozen = false;
     bool _running = false;
     std::thread::id _run_thread;
 };

@@ -30,15 +30,8 @@ struct ConnectionCallbacks {
     using MessageCb = std::function<void(ConnectionPtr, std::string)>;
     using CloseCb = std::function<void(ConnectionPtr, const CloseInfo&)>;
 
-    void set_message(MessageCb cb);
-    void set_close(CloseCb cb);
-    MessageCb message_snapshot() const;
-    CloseCb close_snapshot() const;
-
-private:
-    mutable std::mutex _mutex;
-    MessageCb _message_cb;
-    CloseCb _close_cb;
+    MessageCb message;
+    CloseCb close;
 };
 
 class Connection : public std::enable_shared_from_this<Connection> {
@@ -52,21 +45,19 @@ public:
     Connection();
     ~Connection();
 
-    bool init(SocketPtr socket, BASE::EventLoop* loop, const ConnectionCallbacks* cbs,
-              std::shared_ptr<const Codec> codec, const SendQueueConfig& send_queue_config);
-    bool start();
-
     [[nodiscard]] SendResult send(const std::string& data);
 
     // 业务主动关闭连接时可以附带自己的错误码和说明。
     void close(int error_code = 0, std::string error_msg = {});
 
-    void handle_read();
-    void handle_write();
-
 private:
     using SystemCloseCb = std::function<void(ConnectionPtr)>;
 
+    bool init(SocketPtr socket, BASE::EventLoop* loop, const ConnectionCallbacks* cbs,
+              std::shared_ptr<const Codec> codec, const SendQueueConfig& send_queue_config);
+    bool start();
+    void handle_read();
+    void handle_write();
     void handle_event(const BASE::IoContext& context);
     void decode_messages();
     void handle_peer_eof();

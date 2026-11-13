@@ -16,16 +16,11 @@ namespace NET {
 TcpClient::TcpClient(std::unique_ptr<Codec> codec, TcpClientConfig config)
     : _codec(std::move(codec)),
       _config(std::move(config)) {
-    _cbs.set_close([this](ConnectionPtr conn, const CloseInfo& close_info) {
-        CloseCb close_cb;
-        {
-            std::lock_guard<std::mutex> lock(_callback_mutex);
-            close_cb = _close_cb;
+    _cbs.close = [this](ConnectionPtr conn, const CloseInfo& close_info) {
+        if (close_info.code != CloseCode::local_closed && _close_cb) {
+            _close_cb(conn, close_info);
         }
-        if (close_info.code != CloseCode::local_closed && close_cb) {
-            close_cb(conn, close_info);
-        }
-    });
+    };
 }
 
 TcpClient::~TcpClient() {
@@ -42,17 +37,30 @@ TcpClient::~TcpClient() {
     _runtime.reset();
 }
 
-void TcpClient::set_message_callback(MessageCb cb) {
-    _cbs.set_message(std::move(cb));
+bool TcpClient::set_message_callback(MessageCb cb) {
+    std::lock_guard<std::mutex> lock(_connect_mutex);
+    if (_callbacks_frozen) {
+        return false;
+    }
+    _cbs.message = std::move(cb);
+    return true;
 }
 
-void TcpClient::set_close_callback(CloseCb cb) {
-    std::lock_guard<std::mutex> lock(_callback_mutex);
+bool TcpClient::set_close_callback(CloseCb cb) {
+    std::lock_guard<std::mutex> lock(_connect_mutex);
+    if (_callbacks_frozen) {
+        return false;
+    }
     _close_cb = std::move(cb);
+    return true;
 }
 
 bool TcpClient::connect(const std::string& ip, int port) {
-    std::lock_guard<std::mutex> connect_lock(_connect_mutex);
+    std::unique_lock<std::mutex> connect_lock(_connect_mutex);
+    if (!_cbs.message) {
+        ERROR_NAME("gst.net", "TcpClient::connect requires a message callback; set it before connect");
+        return false;
+    }
     if (!_codec) {
         WARN("connect rejected: no codec");
         return false;
@@ -100,6 +108,9 @@ bool TcpClient::connect(const std::string& ip, int port) {
         std::lock_guard<std::mutex> lock(_conn_mutex);
         _conn = conn;
     }
+    _callbacks_frozen = true;
+    // 注册后即可进入用户回调；不能持初始化锁等待可能重入 setter/close 的回调。
+    connect_lock.unlock();
 
     if (!conn->start()) {
         std::lock_guard<std::mutex> lock(_conn_mutex);

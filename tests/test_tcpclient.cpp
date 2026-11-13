@@ -247,6 +247,8 @@ int main() {
 
     {
         TcpClient client(std::make_unique<FailingCodec>());
+        client.set_message_callback([](ConnectionPtr, std::string) {
+        });
         check(client.connect("127.0.0.1", server.port()),
               "TcpClient with a custom codec shares the Server runtime");
         const SendResult failed = client.send("message");
@@ -275,6 +277,8 @@ int main() {
         queue_config.send_queue.max_queued_bytes = 100;
         Server queue_server;
         check(queue_server.init(queue_config), "Server accepts bounded send queue limits");
+        queue_server.set_message_callback([](ConnectionPtr, std::string) {
+        });
 
         std::mutex result_mutex;
         std::condition_variable result_condition;
@@ -358,15 +362,29 @@ int main() {
         std::condition_variable close_condition;
         CloseInfo close_info;
         int close_count = 0;
+        std::atomic_int connect_count{0};
+        exception_server.set_message_callback([](ConnectionPtr connection, std::string data) {
+            if (data == "trigger") {
+                throw std::runtime_error("test message callback failure");
+            }
+            (void)connection->send(data);
+        });
         exception_server.set_close_callback(
             [&](ConnectionPtr, const CloseInfo& info) {
-                std::lock_guard<std::mutex> lock(close_mutex);
-                close_info = info;
-                ++close_count;
+                {
+                    std::lock_guard<std::mutex> lock(close_mutex);
+                    close_info = info;
+                    ++close_count;
+                }
                 close_condition.notify_one();
+                if (info.error_msg == "test message callback failure") {
+                    throw std::runtime_error("test close callback failure");
+                }
             });
-        exception_server.set_connect_callback([](ConnectionPtr) {
-            throw std::runtime_error("test connect callback failure");
+        exception_server.set_connect_callback([&](ConnectionPtr) {
+            if (connect_count++ == 0) {
+                throw std::runtime_error("test connect callback failure");
+            }
         });
 
         std::atomic<bool> exception_run_result{false};
@@ -389,21 +407,6 @@ int main() {
             ::close(connect_failure_client);
         }
 
-        exception_server.set_connect_callback({});
-        exception_server.set_message_callback([](ConnectionPtr, std::string) {
-            throw std::runtime_error("test message callback failure");
-        });
-        exception_server.set_close_callback(
-            [&](ConnectionPtr, const CloseInfo& info) {
-                {
-                    std::lock_guard<std::mutex> lock(close_mutex);
-                    close_info = info;
-                    ++close_count;
-                }
-                close_condition.notify_one();
-                throw std::runtime_error("test close callback failure");
-            });
-
         const int message_failure_client = connect_to_loopback(exception_server.port());
         check(message_failure_client >= 0, "client reaches throwing message callback");
         if (message_failure_client >= 0) {
@@ -423,10 +426,6 @@ int main() {
             ::close(message_failure_client);
         }
 
-        exception_server.set_message_callback([](ConnectionPtr connection, std::string data) {
-            (void)connection->send(data);
-        });
-        exception_server.set_close_callback({});
         const int healthy_client = connect_to_loopback(exception_server.port());
         check(healthy_client >= 0, "Server accepts a connection after callback exceptions");
         if (healthy_client >= 0) {

@@ -60,17 +60,31 @@ Server::~Server() {
     _runtime.reset();
 }
 
-void Server::set_connect_callback(ConnectCb cb) {
-    std::lock_guard<std::mutex> lock(_callback_mutex);
+bool Server::set_connect_callback(ConnectCb cb) {
+    std::lock_guard<std::mutex> lock(_state_mutex);
+    if (_callbacks_frozen) {
+        return false;
+    }
     _connect_cb = std::move(cb);
+    return true;
 }
 
-void Server::set_message_callback(MessageCb cb) {
-    _shared_cbs.set_message(std::move(cb));
+bool Server::set_message_callback(MessageCb cb) {
+    std::lock_guard<std::mutex> lock(_state_mutex);
+    if (_callbacks_frozen) {
+        return false;
+    }
+    _shared_cbs.message = std::move(cb);
+    return true;
 }
 
-void Server::set_close_callback(CloseCb cb) {
-    _shared_cbs.set_close(std::move(cb));
+bool Server::set_close_callback(CloseCb cb) {
+    std::lock_guard<std::mutex> lock(_state_mutex);
+    if (_callbacks_frozen) {
+        return false;
+    }
+    _shared_cbs.close = std::move(cb);
+    return true;
 }
 
 bool Server::init() {
@@ -163,6 +177,11 @@ bool Server::run() {
         if (!_initialized || _running) {
             return false;
         }
+        if (!_shared_cbs.message) {
+            ERROR_NAME("gst.net", "Server::run requires a message callback; set it before run");
+            return false;
+        }
+        _callbacks_frozen = true;
         _running = true;
         _run_thread = std::this_thread::get_id();
     }
@@ -317,14 +336,9 @@ void Server::on_new_connection(SocketPtr client) {
     // connect callback 定义 Connection 对用户可见的发布阶段。IO 在它返回后
     // 才激活，从而保证同一连接的 message callback 不会抢先或并发进入。
     // 回调期间 send() 同步编码并进入 Connection 的 pending 队列。
-    ConnectCb connect_cb;
-    {
-        std::lock_guard<std::mutex> lock(_callback_mutex);
-        connect_cb = _connect_cb;
-    }
-    if (connect_cb) {
+    if (_connect_cb) {
         try {
-            connect_cb(conn);
+            _connect_cb(conn);
         }
         catch (const std::exception& error) {
             ERROR("connect callback threw fd=%d: %s", client_fd, error.what());

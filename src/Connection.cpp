@@ -28,32 +28,13 @@ CloseInfo make_io_close_info(const char* operation, int error_code) {
 
 } // namespace
 
-void ConnectionCallbacks::set_message(MessageCb cb) {
-    std::lock_guard<std::mutex> lock(_mutex);
-    _message_cb = std::move(cb);
-}
-
-void ConnectionCallbacks::set_close(CloseCb cb) {
-    std::lock_guard<std::mutex> lock(_mutex);
-    _close_cb = std::move(cb);
-}
-
-ConnectionCallbacks::MessageCb ConnectionCallbacks::message_snapshot() const {
-    std::lock_guard<std::mutex> lock(_mutex);
-    return _message_cb;
-}
-
-ConnectionCallbacks::CloseCb ConnectionCallbacks::close_snapshot() const {
-    std::lock_guard<std::mutex> lock(_mutex);
-    return _close_cb;
-}
-
 Connection::Connection() = default;
 Connection::~Connection() = default;
 
 bool Connection::init(SocketPtr socket, BASE::EventLoop* loop, const ConnectionCallbacks* cbs,
                       std::shared_ptr<const Codec> codec, const SendQueueConfig& send_queue_config) {
-    if (!socket || socket->fd() < 0 || !loop || !codec || codec->max_frame_size() == 0 ||
+    if (!socket || socket->fd() < 0 || !loop || !cbs || !cbs->message ||
+        !codec || codec->max_frame_size() == 0 ||
         !send_queue_config.valid()) {
         return false;
     }
@@ -411,10 +392,6 @@ void Connection::handle_peer_eof() {
 
 void Connection::decode_messages() {
     while (_io_registration->valid()) {
-        MessageCb message_cb = _cbs_ptr ? _cbs_ptr->message_snapshot() : MessageCb{};
-        if (!message_cb) {
-            return;
-        }
         DecodeResult decoded{DecodeStatus::NEED_MORE, {}};
         try {
             decoded = _codec->decode(_recv_buf);
@@ -445,7 +422,7 @@ void Connection::decode_messages() {
             return; // 关闭后对象可能立即析构，本路径到此为止。
         }
         try {
-            message_cb(shared_from_this(), std::move(msg));
+            _cbs_ptr->message(shared_from_this(), std::move(msg));
         }
         catch (const std::exception& error) {
             ERROR("message callback threw fd=%d: %s", _socket->fd(), error.what());
@@ -506,7 +483,7 @@ void Connection::handle_close(CloseInfo close_info) {
             ERROR("system close callback threw: unknown exception");
         }
     }
-    CloseCb close_cb = _cbs_ptr ? _cbs_ptr->close_snapshot() : CloseCb{};
+    const CloseCb& close_cb = _cbs_ptr->close;
     if (close_cb) {
         try {
             close_cb(shared_from_this(), close_info);
