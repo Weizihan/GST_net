@@ -55,6 +55,6 @@ int main() {
         application.stop();
         ok = application.run() && run_result && ok;
     }
-    GST_LOG_INFO("external installed consumer: %s", ok ? "PASS" : "FAIL");
+    GST_INFO("external installed consumer: %s", ok ? "PASS" : "FAIL");
     return logger->shutdown() && ok ? 0 : 4;
 }

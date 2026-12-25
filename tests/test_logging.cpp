@@ -174,6 +174,32 @@ int main() {
     require(own_loop.find("epoll_ctl add") != std::string::npos && own_loop.find("callback threw") != std::string::npos,
             "Loop Poller and executor use configured name");
     require(net.find("epoll_ctl add") == std::string::npos, "independent Loop names do not leak");
+    // 库没有专用 Logger 时，重要错误只写用户的默认运行日志。
+    ServerConfig missing_server;
+    missing_server.port = 0;
+    missing_server.logger_name = "missing.net";
+    {
+        fail_poller = true;
+        Server failed(missing_server);
+        require(!failed.init(), "unregistered Loop error falls back to application");
+    }
+    TcpClientConfig missing_client;
+    missing_client.logger_name = "missing.net";
+    {
+        TcpClient invalid(nullptr, missing_client);
+        invalid.set_message_callback([](ConnectionPtr, std::string) {
+        });
+        require(!invalid.connect("127.0.0.1", 1), "unregistered Net warning falls back to application");
+    }
+    require(logs->flush(), "flush fallback logs");
+    const auto fallback = read(root / "application.log");
+    require(fallback.find("epoll_create failed") != std::string::npos &&
+            fallback.find("no codec") != std::string::npos,
+            "missing library logger routes important errors to default runtime log");
+    require(read(root / "service.net.log") == net &&
+            read(root / "service.client.log") == client &&
+            read(root / "service.loop.log") == own_loop,
+            "fallback never broadcasts into other registered loggers");
     require(logs->shutdown(), "shutdown named logs");
     std::filesystem::remove_all(root);
     std::puts("PASS: named library logging isolation");

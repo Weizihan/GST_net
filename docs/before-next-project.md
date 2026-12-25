@@ -8,7 +8,7 @@
 4. 关闭：CloseInfo 来源和关闭回调可能执行的线程。
 5. Loop：start/run/stop、on_done、remove 后不能立即关闭 fd。
 6. Timer/post：周期串行和跳过、post 比例与队列边界、耗时业务去向。
-7. Log：名称与广播、库内部日志、flush/shutdown 顺序；提醒用户讨论 Log TODO 中暂缓的路由使用体验。
+7. Log：默认/指定/显式广播、库内部日志的重要错误只回退默认、flush/shutdown 顺序；一个 Logger 多输出仍在 Log TODO。
 8. 资源：fd 上限、max_connections、帧长、接收/发送内存边界。
 
 不能只在本轮报告中提醒一次，新项目开始时必须再次执行。
