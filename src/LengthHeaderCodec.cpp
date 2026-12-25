@@ -1,20 +1,34 @@
-#include "LengthHeaderCodec.h"
+#include <gst/net/LengthHeaderCodec.h>
 
 #include <arpa/inet.h>
 #include <cstring>
+#include <stdexcept>
+#include <utility>
 
 namespace GST {
 namespace NET {
 
-Buffer LengthHeaderCodec::encode(const std::string& message) {
-    Buffer frame;
+LengthHeaderCodec::LengthHeaderCodec(uint32_t max_message_size)
+    : _max_size(max_message_size) {
+}
+
+std::size_t LengthHeaderCodec::max_frame_size() const noexcept {
+    return static_cast<std::size_t>(_max_size) + 4;
+}
+
+Buffer LengthHeaderCodec::encode(const std::string& message) const {
+    if (message.size() > _max_size) {
+        throw std::length_error("message exceeds codec limit");
+    }
+
+    Buffer frame(4 + message.size());
     uint32_t net_len = htonl(static_cast<uint32_t>(message.size()));
     frame.write(reinterpret_cast<const char*>(&net_len), 4);
     frame.write(message);
     return frame;
 }
 
-DecodeResult LengthHeaderCodec::decode(Buffer& in) {
+DecodeResult LengthHeaderCodec::decode(Buffer& in) const {
     if (in.readable_bytes() < 4) {
         return {DecodeStatus::NEED_MORE, {}};
     }
@@ -28,7 +42,7 @@ DecodeResult LengthHeaderCodec::decode(Buffer& in) {
     }
 
     // body_length 已被 _max_size 卡住,这里用 size_t 相加纯为防溢出习惯
-    if (in.readable_bytes() < static_cast<size_t>(body_length) + 4) {
+    if (in.readable_bytes() < static_cast<std::size_t>(body_length) + 4) {
         return {DecodeStatus::NEED_MORE, {}};
     }
 

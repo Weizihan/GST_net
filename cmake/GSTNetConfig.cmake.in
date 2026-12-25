@@ -1,0 +1,8 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(GSTLog CONFIG)
+find_dependency(GSTEventLoop CONFIG)
+
+include("${CMAKE_CURRENT_LIST_DIR}/GSTNetTargets.cmake")
+check_required_components(GSTNet)
